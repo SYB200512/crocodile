@@ -23,10 +23,10 @@ services:
         environment:
             MYSQL_ROOT_PASSWORD: "crocodile"
             MYSQL_DATABASE: "crocodile"
-        # volumes: 
-        #   - "/data:/usr/lib/mysql"   # mysql数据持久化
-        ports: 
-          - 3306:3306
+        volumes:
+          - F:/Crocodile-new/mysqldata:/var/lib/mysql
+        ports:
+          - 3307:3306
     redis:
         image: redis:latest
         restart: always

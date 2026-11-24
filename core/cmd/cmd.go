@@ -9,6 +9,7 @@ import (
 )
 
 // Version return current build message
+// 作用：返回crocodile当前版本信息
 func Version() *cobra.Command {
 	cmdClient := &cobra.Command{
 		Use:   "version",
