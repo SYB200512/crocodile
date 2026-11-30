@@ -1,5 +1,6 @@
 package resp
 
+//响应状态码定义：成功、请求参数错误、非法请求、用户密码错误、禁止登陆、邮箱已经存在、用户名已存在、用户不存在等
 const (
 	// Success Success
 	Success = 0

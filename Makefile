@@ -38,28 +38,39 @@ build/%:
 	$(call delete,$(firstword $(subst -, , $*)),$(word 2, $(subst -, ,$*)),$(word 3, $(subst -, ,$*)))
 
 clean:
+	# 清理构建目录
 	rm -rf ${BUILD_DIR}
 
 proto: clean
+	# 生成proto文件
 	protoc --go_out=plugins=grpc:. core/proto/core.proto
 
 build:
+	# 构建crocodile服务器
 	go build -o crocodile -ldflags "-X main.v=${VERSION} -X main.c=${COMMIT} -X main.d=${BUILDDATE}" main.go
 frontend:
+	# 构建crocodile前端
 	cd web && yarn && yarn run build:prod
 bindata: 
-	go get github.com/go-bindata/go-bindata/...
+	# 生成绑定数据
+		go get github.com/go-bindata/go-bindata/...
 	~/go/bin/go-bindata -o=core/utils/asset/asset.go  -pkg=asset web/crocodile/... sql/... && rm -rf ./crocodile
 swag:
-	go get -u github.com/swaggo/swag/cmd/swag
+	# 生成API文档
+		go get -u github.com/swaggo/swag/cmd/swag
 	~/go/bin/swag init -o core/docs
 vet:
+	# 检查代码是否符合Go语言规范
 	go vet main.go
 runs:
+	# 启动crocodile服务器
 	go run -ldflags "-X main.v=${VERSION} -X main.c=${COMMIT} -X main.d=${BUILDDATE}" main.go server -c ${CFGPATH}
 runc:
+	# 启动crocodile客户端
 	go run -ldflags "-X main.v=${VERSION} -X main.c=${COMMIT} -X main.d=${BUILDDATE}" main.go client -c ${CFGPATH}
 version:
+	# 检查crocodile最新版本
 	go run -ldflags "-X main.v=${VERSION} -X main.c=${COMMIT} -X main.d=${BUILDDATE}" main.go version
 run:
+	# 启动crocodile服务器
 	go run -ldflags "-X main.v=${VERSION} -X main.c=${COMMIT} -X main.d=${BUILDDATE}" main.go

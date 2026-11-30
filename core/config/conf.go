@@ -13,8 +13,9 @@ var (
 	CoreConf *coreConf
 )
 
-// Init Config
+// Init 初始化配置
 func Init(conf string) {
+	//解析配置文件，将配置解析到CoreConf结构体中
 	_, err := toml.DecodeFile(conf, &CoreConf)
 	if err != nil {
 		fmt.Printf("Err %v", err)
@@ -66,7 +67,7 @@ type db struct {
 }
 
 type redis struct {
-	Addr string
+	Addr     string
 	PassWord string
 }
 

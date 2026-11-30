@@ -19,7 +19,11 @@ const (
 )
 
 // GenerateCert generate cert cert key file
+// 生成证书和密钥文件
+// 1. 证书文件：包含.pem扩展名，文件名：cert.pem
+// 2. 密钥文件：包含.pem扩展名，文件名：key.pem
 func GenerateCert(pemkeydir string) error {
+	// TrimRight 移除目录路径末尾的斜杠
 	pemkeydir = strings.TrimRight(pemkeydir, "/")
 	_, err := os.Stat(pemkeydir)
 	if os.IsNotExist(err) {
@@ -29,6 +33,7 @@ func GenerateCert(pemkeydir string) error {
 		}
 	}
 
+	// Lsh 生成随机数的范围，128位随机数
 	max := new(big.Int).Lsh(big.NewInt(1), 128)
 	serialNumber, _ := rand.Int(rand.Reader, max)
 	subject := pkix.Name{

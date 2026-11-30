@@ -1,5 +1,6 @@
 package define
 
+//业务错误定义：用户名密码错误，用户被禁止登录，主机主机ID已被其他主机组引用，不能删除，查询不存在的错误
 import "fmt"
 
 // ErrUserPass user pass err
@@ -25,6 +26,8 @@ type ErrDelHostID struct {
 	ID string
 }
 
+//删除主机ID的错误
+//主机ID已被其他主机组引用，不能删除
 func (u ErrDelHostID) Error() string {
 	return fmt.Sprintf("can delete hostid %s, it use by other hostgroup", u.ID)
 }
@@ -34,6 +37,7 @@ type ErrNotExist struct {
 	Value string
 }
 
+//查询不存在的错误
 func (u ErrNotExist) Error() string {
 	return fmt.Sprintf("value %s is not exist", u.Value)
 }

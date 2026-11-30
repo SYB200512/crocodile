@@ -29,6 +29,8 @@ var crcocodileTables = []string{
 }
 
 // QueryIsInstall check table is create
+// 检查数据库中是否创建了所有必要的表，返回值为bool类型
+// 如果所有表都存在，返回true，否则返回false
 func QueryIsInstall(ctx context.Context) (bool, error) {
 	var querytable string
 	needtables := []interface{}{}
@@ -77,6 +79,8 @@ func QueryIsInstall(ctx context.Context) (bool, error) {
 }
 
 // StartInstall start install system
+// 安装系统，创建所有必要的表和用户
+// 返回值为error类型，如果安装成功，返回nil，否则返回错误信息
 func StartInstall(ctx context.Context, username, password string) error {
 	// create table
 	conn, err := db.GetConn(ctx)

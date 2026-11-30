@@ -15,12 +15,14 @@ import (
 	"go.uber.org/zap"
 )
 
-// InitDb init db
+// InitDb init db connection
+// 初始化数据库连接，根据配置文件中的数据库配置创建数据库连接
 func InitDb() error {
 	var (
 		err error
 	)
 	dbcfg := config.CoreConf.Server.DB
+	// 创建数据库连接
 	err = db.NewDb(db.Drivename(dbcfg.Drivename),
 		db.Dsn(dbcfg.Dsn),
 		db.MaxIdleConnection(dbcfg.MaxIdle),
@@ -54,7 +56,7 @@ const (
 	HostGroupID
 	// CreateByID check use is used by hostgroup or tasks
 	CreateByID
-	// UserName check exist user name 
+	// UserName check exist user name
 	UserName
 )
 
@@ -78,7 +80,9 @@ const (
 )
 
 // Check check some msg is valid
+// 检查数据库中是否存在指定的记录，返回值为bool类型
 func Check(ctx context.Context, table string, checkType checkType, args ...interface{}) (bool, error) {
+	//check变量用于存储检查的SQL语句
 	check := fmt.Sprintf("select COUNT(id) FROM %s WHERE ", table)
 	switch checkType {
 	case Email:
@@ -108,12 +112,14 @@ func Check(ctx context.Context, table string, checkType checkType, args ...inter
 	default:
 		return false, errors.New("reqType unSupport")
 	}
+	// 获取数据库连接
 	conn, err := db.GetConn(ctx)
 	if err != nil {
 		return false, fmt.Errorf("sqlDb.GetConn failed: %w", err)
 	}
 	defer conn.Close()
 
+	//PrepareContext : 把 SQL 语句发给数据库，让数据库先“编译/解析”好，返回一个准备好的语句对象 *sql.Stmt。
 	stmt, err := conn.PrepareContext(ctx, check)
 	if err != nil {
 		return false, fmt.Errorf("conn.PrepareContext failed: %w", err)
@@ -121,6 +127,7 @@ func Check(ctx context.Context, table string, checkType checkType, args ...inter
 	defer stmt.Close()
 
 	res := 0
+	//这里使用QueryRowContext方法执行SQL语句，返回一个sql.Row对象，并绑定参数args，再使用Scan方法将结果扫描到res变量中
 	err = stmt.QueryRowContext(ctx, args...).Scan(&res)
 	if err != nil && err != sql.ErrNoRows {
 		return false, fmt.Errorf("stmt.QueryRowContext failed: %w", err)
@@ -132,6 +139,7 @@ func Check(ctx context.Context, table string, checkType checkType, args ...inter
 }
 
 // QueryUserRule query user rule by uid
+// 根据UID查询用户角色，返回值为define.Role类型
 func QueryUserRule(ctx context.Context, uid string) (define.Role, error) {
 	conn, err := db.GetConn(ctx)
 	if err != nil {
@@ -155,6 +163,7 @@ func QueryUserRule(ctx context.Context, uid string) (define.Role, error) {
 }
 
 // GetNameID get return name,id
+// 根据表名查询表中的所有记录，返回值为[]define.KlOption类型
 func GetNameID(ctx context.Context, t string) ([]define.KlOption, error) {
 	getsql := `SELECT id,name FROM ` + string(t)
 	if t == TBHost {
@@ -209,6 +218,8 @@ func GetNameID(ctx context.Context, t string) ([]define.KlOption, error) {
 	return kloptions, nil
 }
 
+// countColums count columns in table
+// 根据查询语句和参数，返回表中记录的数量
 func countColums(ctx context.Context, querysql string, args ...interface{}) (int, error) {
 	querysql2 := gencountsql(querysql)
 	conn, err := db.GetConn(ctx)
@@ -229,6 +240,8 @@ func countColums(ctx context.Context, querysql string, args ...interface{}) (int
 	return count, nil
 }
 
+// gencountsql generate count sql
+// 生成统计记录数的SQL语句，返回值为string类型
 func gencountsql(querysql string) string {
 	to := strings.Index(querysql, "FROM")
 	from := 6

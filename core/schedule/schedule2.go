@@ -70,6 +70,7 @@ const (
 	taskrealtasklog string = "reallog"
 )
 
+// getdata:获取任务运行状态、任务响应、任务全部日志等数据
 func (t *task2) getdata(taskruntype define.TaskRespType, realid string, setdata string) (interface{}, error) {
 	keyname := fmt.Sprintf("task:%s:%d:%s:%s", t.id, taskruntype, realid, setdata)
 
@@ -105,12 +106,16 @@ func (t *task2) getdata(taskruntype define.TaskRespType, realid string, setdata 
 
 }
 
+// SetData:设置任务运行状态、任务响应、任务全部日志等数据
+// 返回值为error类型，如果设置成功，返回nil，否则返回错误信息
 func (t *task2) SetData(tasrunktype define.TaskRespType, realid string,
 	value interface{}, setdata string) error {
 
 	return t.setdata(tasrunktype, realid, value, setdata)
 }
 
+// setdata:设置任务运行状态、任务响应、任务全部日志等数据
+// 返回值为error类型，如果设置成功，返回nil，否则返回错误信息
 func (t *task2) setdata(tasrunktype define.TaskRespType, realid string,
 	value interface{}, setdata string) error {
 	keyname := fmt.Sprintf("task:%s:%d:%s:%s", t.id, tasrunktype, realid, setdata)
@@ -150,6 +155,8 @@ func (t *task2) setdata(tasrunktype define.TaskRespType, realid string,
 }
 
 // GetTaskTreeStatatus return task tree status data
+// 获取任务树的状态数据，返回值为 []*define.TaskStatusTree 类型，包含任务树的所有任务的状态信息
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func (t *task2) GetTaskTreeStatatus() ([]*define.TaskStatusTree, bool, error) {
 	dependtasks, err := t.gettaskinfos()
 
@@ -244,6 +251,8 @@ func (t *task2) GetTaskTreeStatatus() ([]*define.TaskStatusTree, bool, error) {
 }
 
 // GetTaskRealLog return a channel task real log
+// 获取任务的全部日志，返回值为 []byte 类型，包含任务的全部日志
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func (t *task2) GetTaskRealLog(taskruntype define.TaskRespType, realid string, offset int64) ([]byte, error) {
 	// 返回一个日志的channel
 	// 循环读取记录任务日志的列表然后将日志写到channel中
@@ -278,6 +287,8 @@ func (t *task2) GetTaskRealLog(taskruntype define.TaskRespType, realid string, o
 }
 
 // cleantaskinfos return task's parent child id
+// 清除任务的父子任务信息，包括任务运行状态、任务响应、任务全部日志等
+// 返回值为error类型，如果清除成功，返回nil，否则返回错误信息
 func (t *task2) cleantaskinfos() {
 	log.Debug("start clean old key data", zap.String("task", t.name))
 	taskinfos := "task:" + t.id
@@ -297,6 +308,8 @@ func (t *task2) cleantaskinfos() {
 }
 
 // gettaskinfos return task's parent child id
+// 获取任务的父子任务信息，返回值为 []string 类型，包含任务的父子任务ID
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func (t *task2) gettaskinfos() ([]string, error) {
 	taskinfos := "task:" + t.id
 	var res []string
@@ -313,6 +326,9 @@ func (t *task2) gettaskinfos() ([]string, error) {
 	return res, nil
 }
 
+// addtaskinfo add task info to taskinfos
+// 添加任务的父子任务信息，包括任务运行状态、任务响应、任务全部日志等
+// 返回值为error类型，如果添加成功，返回nil，否则返回错误信息
 func (t *task2) addtaskinfo(taskruntype define.TaskRespType, realid string) error {
 	// 初始化任务状态
 	// key格式为task:主任务ID:任务的类型:运行任务ID
@@ -350,12 +366,16 @@ func (t *task2) addtaskinfo(taskruntype define.TaskRespType, realid string) erro
 }
 
 // resettasklog delete log list
+// 清空任务的全部日志列表
+// 返回值为error类型，如果清空成功，返回nil，否则返回错误信息
 func (t *task2) resettasklog(tasrunktype define.TaskRespType, realid string) error {
 	keyname := fmt.Sprintf("task:%s:%d:%s:%s", t.id, tasrunktype, realid, taskrealtasklog)
 	return t.redis.Del(keyname).Err()
 }
 
-// getruntaskdata get runningtask
+// getruntaskdata get runningtask info
+// 获取当前运行的任务信息，返回值为 *define.RunTask 类型，包含当前运行的任务信息
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func (t *task2) getruntaskdata() (*define.RunTask, error) {
 	// task:running
 	rtasks := "task:running"
@@ -374,7 +394,9 @@ func (t *task2) getruntaskdata() (*define.RunTask, error) {
 	return &runtask, nil
 }
 
-// savetasklog save running task
+// savetasklog save running task log
+// 保存当前运行的任务日志
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func (t *task2) savetasklog() error {
 	runtask, err := t.getruntaskdata()
 	if err != nil {
@@ -468,6 +490,9 @@ func (t *task2) savetasklog() error {
 	return nil
 }
 
+// writelog save log
+// 保存日志
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func (t *task2) writelog(tasrunktype define.TaskRespType, realid string, value []byte) {
 	err := t.setdata(tasrunktype, realid, value, taskrealtasklog)
 	if err != nil {
@@ -476,6 +501,8 @@ func (t *task2) writelog(tasrunktype define.TaskRespType, realid string, value [
 }
 
 // writelogt save log with time
+// 保存日志，包含时间戳
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func (t *task2) writelogt(tasrunktype define.TaskRespType, realid, tmpl string, args ...interface{}) {
 	value := time.Now().Local().Format("2006-01-02 15:04:05: ") + fmt.Sprintf(tmpl, args...) + "\n"
 	err := t.setdata(tasrunktype, realid, value, taskrealtasklog)
@@ -485,6 +512,8 @@ func (t *task2) writelogt(tasrunktype define.TaskRespType, realid, tmpl string, 
 }
 
 // getreturncode get task resp code
+// 获取任务的响应码，返回值为int类型，包含任务的响应码
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func (t *task2) getreturncode(tasrunktype define.TaskRespType, realid string) (int, error) {
 	keyname := fmt.Sprintf("task:%s:%d:%s:%s", t.id, tasrunktype, realid, taskrealtasklog)
 	// 返回最右的值取后5位，然后放入
@@ -508,7 +537,9 @@ func (t *task2) getreturncode(tasrunktype define.TaskRespType, realid string) (i
 	return tasktype.DefaultExitCode, err
 }
 
-// getlock get task
+// getlock get task lock
+// 获取任务的运行锁，返回值为bool类型，包含是否获取到锁
+// 返回值为error类型，如果获取成功，返回nil，否则返回错误信息
 func (t *task2) getlock(randstr string) (bool, error) {
 	log.Debug("start get lock", zap.String("taskid", t.id))
 	lockid := "task:runlock:" + t.id
@@ -524,6 +555,9 @@ func (t *task2) getlock(randstr string) (bool, error) {
 	return true, nil
 }
 
+// releaselock release task lock
+// 释放任务的运行锁
+// 返回值为error类型，如果释放成功，返回nil，否则返回错误信息
 func (t *task2) releaselock(randid string) {
 	log.Debug("start release lock", zap.String("taskid", t.id))
 	lockid := "task:runlock:" + t.id
@@ -540,6 +574,9 @@ func (t *task2) releaselock(randid string) {
 	}
 }
 
+// islock check task lock
+// 检查任务是否正在运行，返回值为bool类型，包含是否正在运行
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func (t *task2) islock() (bool, error) {
 	lockid := "task:runlock:" + t.id
 	// 判断任务是否正在运行，如果正在运行就忽略本次运行
@@ -555,6 +592,8 @@ func (t *task2) islock() (bool, error) {
 }
 
 // RunTask start run task
+// 启动任务的运行
+// 返回值为error类型，如果启动成功，返回nil，否则返回错误信息
 func (t *task2) StartRun(trigger define.Trigger) {
 
 	lockid := "task:runlock:" + t.id
@@ -711,6 +750,8 @@ Next:
 // run multi tasks
 // if hash one task err, will exit all task
 // TODO: task run err whether influence  other task
+// 运行多个任务
+// 返回值为error类型，如果运行成功，返回nil，否则返回错误信息
 func (t *task2) runMultiTasks(ctx context.Context, RunParallel bool,
 	tasktype define.TaskRespType, runbyid string, taskids ...string) error {
 	if len(taskids) == 0 {
@@ -735,6 +776,8 @@ func (t *task2) runMultiTasks(ctx context.Context, RunParallel bool,
 }
 
 // runTask start run task,log will store
+// 启动任务的运行
+// 返回值为error类型，如果启动成功，返回nil，否则返回错误信息
 func (t *task2) runTask(ctx context.Context, /*real run task id*/
 	id string, taskruntype define.TaskRespType) error {
 	var (
@@ -938,6 +981,8 @@ type cacheSchedule2 struct {
 }
 
 // Init2 start run already exists task from db
+// 初始化任务缓存，从数据库中获取已存在的任务
+// 返回值为error类型，如果初始化成功，返回nil，否则返回错误信息
 func Init2() error {
 	client := redis.NewClient(&redis.Options{
 		Addr:     config.CoreConf.Server.Redis.Addr,
@@ -983,6 +1028,9 @@ func Init2() error {
 }
 
 // Add task to schedule
+// 添加任务到任务缓存
+// 参数为任务ID、任务名称、任务表达式、任务路由策略、是否可以运行
+// 返回值为error类型，如果添加成功，返回nil，否则返回错误信息
 func (s *cacheSchedule2) addtask(taskid, taskname string, cronExpr string, next Next, canrun bool) {
 	log.Debug("start add task", zap.String("taskid", taskid), zap.String("taskname", taskname))
 
@@ -1011,6 +1059,9 @@ func (s *cacheSchedule2) addtask(taskid, taskname string, cronExpr string, next 
 
 // Del schedule task
 // if delete taskid,this taskid must be remove from other task's child or parent
+// 删除任务缓存中的任务
+// 参数为任务ID
+// 返回值为error类型，如果删除成功，返回nil，否则返回错误信息
 func (s *cacheSchedule2) deletetask(taskid string) {
 	log.Info("start delete task", zap.String("taskid", taskid))
 
@@ -1032,6 +1083,9 @@ func (s *cacheSchedule2) deletetask(taskid string) {
 }
 
 // killTask will stop running task
+// 终止任务的运行
+// 参数为任务ID
+// 返回值为error类型，如果终止成功，返回nil，否则返回错误信息
 func (s *cacheSchedule2) killtask(taskid string) {
 	task, exist := s.gettask(taskid)
 	if !exist {
@@ -1043,6 +1097,7 @@ func (s *cacheSchedule2) killtask(taskid string) {
 	}
 }
 
+// 运行schedule任务
 func (s *cacheSchedule2) runSchedule(taskid string) {
 	task, exist := s.gettask(taskid)
 	if !exist {
@@ -1087,6 +1142,8 @@ func (s *cacheSchedule2) runSchedule(taskid string) {
 }
 
 // GetRunningTask return running task
+// 返回运行中的任务
+// 返回值为define.RunTask类型的切片，包含所有运行中的任务
 func (s *cacheSchedule2) GetRunningTask() ([]*define.RunTask, error) {
 	// task:running
 	rtasks := "task:running"
@@ -1136,6 +1193,10 @@ func (s *cacheSchedule2) GetRunningTask() ([]*define.RunTask, error) {
 }
 
 // IsRunning check task lock
+// 检查任务是否正在运行
+// 参数为任务ID
+// 返回值为bool类型，如果任务正在运行，返回true，否则返回false
+// 返回值为error类型，如果检查失败，返回错误信息
 func (s *cacheSchedule2) IsRunning(taskid string) (bool, error) {
 	t, ok := s.gettask(taskid)
 	if !ok {
@@ -1145,6 +1206,9 @@ func (s *cacheSchedule2) IsRunning(taskid string) (bool, error) {
 }
 
 // saverunningtask save running task
+// 保存运行中的任务到缓存
+// 参数为运行中的任务
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func (s *cacheSchedule2) saverunningtask(runningtask *define.RunTask) error {
 	// 首先存储到运行中任务集合，然后再保存运行的数据
 
@@ -1176,6 +1240,9 @@ func (s *cacheSchedule2) saverunningtask(runningtask *define.RunTask) error {
 }
 
 // removerunningtask remove running task
+// 从缓存中删除运行中的任务
+// 参数为运行中的任务
+// 返回值为error类型，如果删除成功，返回nil，否则返回错误信息
 func (s *cacheSchedule2) removerunningtask(runningtask *define.RunTask) error {
 	// task:running
 	rtasks := "task:running"
@@ -1200,10 +1267,19 @@ func (s *cacheSchedule2) removerunningtask(runningtask *define.RunTask) error {
 }
 
 // GetTask return task2
+// 返回任务2
+// 参数为任务ID
+// 返回值为*task2类型的指针，指向任务2
+// 返回值为bool类型，如果任务存在，返回true，否则返回false
 func (s *cacheSchedule2) GetTask(taskid string) (*task2, bool) {
 	return s.gettask(taskid)
 }
 
+// gettask get task2
+// 获取任务2
+// 参数为任务ID
+// 返回值为*task2类型的指针，指向任务2
+// 返回值为bool类型，如果任务存在，返回true，否则返回false
 func (s *cacheSchedule2) gettask(taskid string) (*task2, bool) {
 	s.RLock()
 	t, ok := s.ts[taskid]
@@ -1211,6 +1287,10 @@ func (s *cacheSchedule2) gettask(taskid string) (*task2, bool) {
 	return t, ok
 }
 
+// PubTaskEvent publish task event
+// 发布任务事件
+// 参数为事件数据
+// 返回值为error类型，如果发布成功，返回nil，否则返回错误信息
 func (s *cacheSchedule2) PubTaskEvent(eventdata []byte) {
 	s.redis.Publish(pubsubChannel, eventdata)
 }

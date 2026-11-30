@@ -14,7 +14,9 @@ var (
 )
 
 // InitRabc init rabc
+// 初始化RBAC模型，用于定义用户和角色的权限关系
 func InitRabc() {
+	//modeltext 是casbin的模型文本，用于定义casbin的策略
 	modeltext := `
 [request_definition]
 r = sub, obj, act

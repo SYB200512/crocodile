@@ -13,23 +13,28 @@ var (
 	_db *sql.DB
 )
 
+// dbCfg 数据库配置
+// 作用：定义数据库连接池的配置参数
 type dbCfg struct {
-	DriveName         string
-	Dsn               string
-	MaxIdleConnection int
-	MaxOpenConnection int
-	MaxQueryTime      time.Duration
+	DriveName         string        // 数据库驱动名称，mysql或sqlite3
+	Dsn               string        // 数据库连接字符串，mysql或sqlite3的连接字符串
+	MaxIdleConnection int           // 最大空闲连接数
+	MaxOpenConnection int           // 最大打开连接数
+	MaxQueryTime      time.Duration // 最大查询超时时间
 }
 
 // GetConn from db conn pool
+// 作用：从数据库连接池获取一个数据库连接
 func GetConn(ctx context.Context) (*sql.Conn, error) {
 	return _db.Conn(ctx)
 }
 
 // Option is function option
+// 作用：定义数据库连接池的配置参数
 type Option func(*dbCfg)
 
-// Drivename  Set mysql or sqlite
+// Drivename set dbCfg drive name
+// 作用：设置数据库驱动名称，mysql或sqlite3
 func Drivename(drivename string) Option {
 	return func(dbcfg *dbCfg) {
 		dbcfg.DriveName = drivename
@@ -37,20 +42,23 @@ func Drivename(drivename string) Option {
 }
 
 // Dsn set dbCfg conn addr
+// 作用：设置数据库连接字符串，mysql或sqlite3的连接字符串
 func Dsn(dsn string) func(*dbCfg) {
 	return func(dbcfg *dbCfg) {
 		dbcfg.Dsn = dsn
 	}
 }
 
-// MaxIdleConnection set sql db max idle conn
+// MaxIdleConnection set max connection in db pool
+// 作用：设置最大空闲连接数
 func MaxIdleConnection(idle int) Option {
 	return func(dbcfg *dbCfg) {
 		dbcfg.MaxIdleConnection = idle
 	}
 }
 
-// MaxOpenConnection  set sql db  max open conn
+// MaxOpenConnection set max connection in db pool
+// 作用：设置最大打开连接数
 func MaxOpenConnection(open int) Option {
 	return func(dbcfg *dbCfg) {
 		dbcfg.MaxOpenConnection = open
@@ -58,12 +66,15 @@ func MaxOpenConnection(open int) Option {
 }
 
 // MaxQueryTime set sql conn exec max timeout
+// 作用：设置最大查询超时时间
 func MaxQueryTime(query time.Duration) Option {
 	return func(dbcfg *dbCfg) {
 		dbcfg.MaxQueryTime = query
 	}
 }
 
+// defaultdbOption default db option
+// 作用：返回默认的数据库连接池配置参数
 func defaultdbOption() *dbCfg {
 	return &dbCfg{
 		DriveName:         "sqlite3",
@@ -74,7 +85,9 @@ func defaultdbOption() *dbCfg {
 	}
 }
 
-// NewDb create new db
+// NewDb create new db conn pool
+// 作用：创建一个新的数据库连接池，根据配置参数初始化数据库连接池
+// 参数：opts - 数据库连接池的配置参数
 func NewDb(opts ...Option) (err error) {
 
 	dbcfg := defaultdbOption()

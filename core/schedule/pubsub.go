@@ -41,7 +41,9 @@ type EventData struct {
 }
 
 // RecvEvent recv task event
+// 用于订阅任务事件，当有任务事件发生时，会调用 dealEvent 处理。
 func RecvEvent() {
+	// 订阅任务事件通道
 	sub := Cron2.redis.Subscribe(pubsubChannel)
 	for msg := range sub.Channel() {
 		log.Debug("recv event", zap.String("data", msg.Payload))
@@ -49,6 +51,14 @@ func RecvEvent() {
 	}
 }
 
+// dealEvent deal task event
+// 处理任务事件，根据事件类型进行相应的操作。
+// 事件类型包括：
+//   - AddEvent：添加任务
+//   - ChangeEvent：修改任务
+//   - DeleteEvent：删除任务
+//   - RunEvent：执行任务
+//   - KillEvent：终止任务
 func dealEvent(data []byte) {
 	var subdata EventData
 	err := json.Unmarshal(data, &subdata)

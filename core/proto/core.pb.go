@@ -6,12 +6,29 @@ package crocodile_task
 import (
 	context "context"
 	fmt "fmt"
+	math "math"
+
 	proto "github.com/golang/protobuf/proto"
 	grpc "google.golang.org/grpc"
 	codes "google.golang.org/grpc/codes"
 	status "google.golang.org/grpc/status"
-	math "math"
 )
+
+// ============================================================================
+// 为server与worker之间gRPC通信的协议定义层
+//
+// 本文件可分成 5 块：
+//  1. 消息结构体：TaskReq / TaskResp / TaskRespOld / RegistryReq / HeartbeatReq / Empty
+//  2. 每个消息的样板方法：Reset / String / ProtoMessage / Descriptor / XXX_*
+//  3. 每个字段的 GetXxx()：nil 安全取值
+//  4. init()：把消息类型和文件描述符注册到 protobuf 运行时
+//  5. gRPC 代码：Client/Server 接口、Handler、ServiceDesc
+//
+// 两个服务（注意运行方向）：
+//
+//	Task      —— client(worker) 实现、server 调用，流式返回任务输出
+//	Heartbeat —— server 实现、client 调用，用于注册节点和上报心跳
+// ============================================================================
 
 // Reference imports to suppress errors if they are not otherwise used.
 var _ = proto.Marshal
@@ -24,16 +41,32 @@ var _ = math.Inf
 // proto package needs to be updated.
 const _ = proto.ProtoPackageIsVersion3 // please upgrade the proto package
 
-// task req
+// TaskReq 是 server 下发给 worker 的执行请求。
+//
+// 字段后的 protobuf tag 形如 `bytes,1,opt,name=task_id,json=taskId,proto3`：
+//
+//	bytes  = 线格式类型（字符串/字节用 bytes，整数用 varint）
+//	1      = 字段编号，必须和 .proto 里一致，不能随意修改
+//	opt    = proto3 默认的隐式可选字段
+//	name   = 线格式字段名；json = 生成 JSON 时使用的字段名
+//
+// server下发给worker的任务
 type TaskReq struct {
-	TaskId               string   `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	TaskType             int32    `protobuf:"varint,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"`
-	TaskData             []byte   `protobuf:"bytes,3,opt,name=task_data,json=taskData,proto3" json:"task_data,omitempty"`
-	XXX_NoUnkeyedLiteral struct{} `json:"-"`
-	XXX_unrecognized     []byte   `json:"-"`
-	XXX_sizecache        int32    `json:"-"`
+	TaskId   string `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`        // 任务 ID
+	TaskType int32  `protobuf:"varint,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"` // 任务类型（shell/python/http...）
+	TaskData []byte `protobuf:"bytes,3,opt,name=task_data,json=taskData,proto3" json:"task_data,omitempty"`  // 执行参数（通常是 JSON 序列化后的字节）
+	// 以下三个是 protoc-gen-go 生成的内部字段，业务代码不要使用
+	XXX_NoUnkeyedLiteral struct{} `json:"-"` // 检测结构体字面量是否漏字段（编译期辅助）
+	XXX_unrecognized     []byte   `json:"-"` // 保存未识别字段，保证新旧版本兼容
+	XXX_sizecache        int32    `json:"-"` // 缓存序列化后的大小
 }
 
+// ---- 以下 5 个方法是 proto.Message 接口要求的样板代码（每个消息都相同）----
+// Reset：清空消息，便于对象复用。
+// String：返回紧凑文本，调试打印用。
+// ProtoMessage：标记该类型实现了 proto.Message。
+// Descriptor：返回消息在 .proto 中的位置（文件描述符 + 消息索引）。
+// XXX_*：旧版 proto 运行时的序列化入口，一般不需要直接调用。
 func (m *TaskReq) Reset()         { *m = TaskReq{} }
 func (m *TaskReq) String() string { return proto.CompactTextString(m) }
 func (*TaskReq) ProtoMessage()    {}
@@ -59,6 +92,8 @@ func (m *TaskReq) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_TaskReq proto.InternalMessageInfo
 
+// GetXxx 是每个字段的取值方法：即使接收者为 nil 也安全，返回该类型的零值。
+// 所以业务代码里常写 req.GetTaskId() 而不是 req.TaskId，用来防 nil。
 func (m *TaskReq) GetTaskId() string {
 	if m != nil {
 		return m.TaskId
@@ -80,9 +115,11 @@ func (m *TaskReq) GetTaskData() []byte {
 	return nil
 }
 
-// task reso stream
+// TaskResp 是任务执行输出的一块内容。
+// RunTask 是“服务端流”，worker 会分多次 Send，server 端循环 Recv 直到 io.EOF。
+// 注意字段编号是 3：1、2 留给了旧版 TaskRespOld 的 code/err_msg，用来保持线格式兼容。
 type TaskResp struct {
-	Resp                 []byte   `protobuf:"bytes,3,opt,name=resp,proto3" json:"resp,omitempty"`
+	Resp                 []byte   `protobuf:"bytes,3,opt,name=resp,proto3" json:"resp,omitempty"` // 一块输出内容（stdout/stderr）
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
 	XXX_sizecache        int32    `json:"-"`
@@ -120,10 +157,12 @@ func (m *TaskResp) GetResp() []byte {
 	return nil
 }
 
+// TaskRespOld 是旧版的任务响应格式，当前代码已不再使用。
+// 保留它只为兼容历史 wire 数据：code 退出码、err_msg 错误信息、resp_data 输出内容。
 type TaskRespOld struct {
-	Code                 int32    `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
-	ErrMsg               []byte   `protobuf:"bytes,2,opt,name=err_msg,json=errMsg,proto3" json:"err_msg,omitempty"`
-	RespData             []byte   `protobuf:"bytes,3,opt,name=resp_data,json=respData,proto3" json:"resp_data,omitempty"`
+	Code                 int32    `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`                        // 退出码，0 表示成功
+	ErrMsg               []byte   `protobuf:"bytes,2,opt,name=err_msg,json=errMsg,proto3" json:"err_msg,omitempty"`       // 错误信息
+	RespData             []byte   `protobuf:"bytes,3,opt,name=resp_data,json=respData,proto3" json:"resp_data,omitempty"` // 输出内容
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
 	XXX_sizecache        int32    `json:"-"`
@@ -175,14 +214,16 @@ func (m *TaskRespOld) GetRespData() []byte {
 	return nil
 }
 
+// RegistryReq 是 worker 注册时上报的元信息（client 启动或重连时发送）。
+// 注意：ip 字段由 server 用 gRPC 连接的真实对端 IP 覆盖，client 填了也会被改掉。
 type RegistryReq struct {
-	Ip                   string   `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`
-	Port                 int32    `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
-	Weight               int32    `protobuf:"varint,3,opt,name=weight,proto3" json:"weight,omitempty"`
-	Hostname             string   `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	Version              string   `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
-	Hostgroup            string   `protobuf:"bytes,6,opt,name=hostgroup,proto3" json:"hostgroup,omitempty"`
-	Remark               string   `protobuf:"bytes,7,opt,name=remark,proto3" json:"remark,omitempty"`
+	Ip                   string   `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`               // 由 server 从连接中解析，不信任 client 上报
+	Port                 int32    `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`          // worker 的 gRPC 监听端口，ip:port 组成 host 表唯一键
+	Weight               int32    `protobuf:"varint,3,opt,name=weight,proto3" json:"weight,omitempty"`      // 路由权重，weight 调度策略使用
+	Hostname             string   `protobuf:"bytes,4,opt,name=hostname,proto3" json:"hostname,omitempty"`   // 机器名
+	Version              string   `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`     // client 版本号
+	Hostgroup            string   `protobuf:"bytes,6,opt,name=hostgroup,proto3" json:"hostgroup,omitempty"` // 要自动加入的主机组名称
+	Remark               string   `protobuf:"bytes,7,opt,name=remark,proto3" json:"remark,omitempty"`       // 备注
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
 	XXX_sizecache        int32    `json:"-"`
@@ -262,10 +303,13 @@ func (m *RegistryReq) GetRemark() string {
 	return ""
 }
 
+// HeartbeatReq 是 worker 定时上报的心跳内容（默认每 15 秒一次）。
+// 注意字段编号从 2 开始：1 号位原本是 ip，已废弃并在 proto 里注释掉，
+// 保留空号是为了不和历史数据冲突。
 type HeartbeatReq struct {
 	// string ip = 1;
-	Port                 int32    `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`
-	RunningTask          []string `protobuf:"bytes,3,rep,name=running_task,json=runningTask,proto3" json:"running_task,omitempty"`
+	Port                 int32    `protobuf:"varint,2,opt,name=port,proto3" json:"port,omitempty"`                                 // worker 的 gRPC 端口
+	RunningTask          []string `protobuf:"bytes,3,rep,name=running_task,json=runningTask,proto3" json:"running_task,omitempty"` // 当前正在运行的任务 ID 列表（rep = repeated）
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
 	XXX_sizecache        int32    `json:"-"`
@@ -310,6 +354,7 @@ func (m *HeartbeatReq) GetRunningTask() []string {
 	return nil
 }
 
+// Empty 是空消息，用作不需要返回值的 RPC 响应（如注册、心跳）。
 type Empty struct {
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
@@ -341,6 +386,8 @@ func (m *Empty) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_Empty proto.InternalMessageInfo
 
+// init 在包加载时把消息类型注册到 protobuf 运行时。
+// 名字必须是 "package.message" 的完整形式，否则反射/Any 解析会失败。
 func init() {
 	proto.RegisterType((*TaskReq)(nil), "crocodile.task.TaskReq")
 	proto.RegisterType((*TaskResp)(nil), "crocodile.task.TaskResp")
@@ -350,8 +397,11 @@ func init() {
 	proto.RegisterType((*Empty)(nil), "crocodile.task.Empty")
 }
 
+// RegisterFile 注册 core.proto 文件，使 protobuf 运行时能识别消息类型。
 func init() { proto.RegisterFile("core/proto/core.proto", fileDescriptor_80ea9561f1d738ba) }
 
+// fileDescriptor 是 core.proto 编译后 gzip 压缩的 FileDescriptorProto。
+// 运行时用它做反射、生成描述信息；内容是二进制，不要手工修改。
 var fileDescriptor_80ea9561f1d738ba = []byte{
 	// 419 bytes of a gzipped FileDescriptorProto
 	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x74, 0x52, 0xc1, 0x6e, 0xd3, 0x40,
@@ -391,7 +441,9 @@ var _ grpc.ClientConn
 // is compatible with the grpc package it is being compiled against.
 const _ = grpc.SupportPackageIsVersion4
 
-// TaskClient is the client API for Task service.
+// ==================== Task 服务（worker 侧实现，server 调用）====================
+// TaskClient 是调用方（server）使用的客户端接口。
+// RunTask 是“服务端流”RPC：发出 1 个 TaskReq，然后多次 Recv 获取输出块。
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://godoc.org/google.golang.org/grpc#ClientConn.NewStream.
 type TaskClient interface {
@@ -399,14 +451,18 @@ type TaskClient interface {
 	RunTask(ctx context.Context, in *TaskReq, opts ...grpc.CallOption) (Task_RunTaskClient, error)
 }
 
+// taskClient 只是对 *grpc.ClientConn 的薄包装
 type taskClient struct {
 	cc *grpc.ClientConn
 }
 
+// NewTaskClient 用已有连接创建 Task 客户端（连接的关闭由调用方负责）
 func NewTaskClient(cc *grpc.ClientConn) TaskClient {
 	return &taskClient{cc}
 }
 
+// RunTask 发起一次流式调用：
+// 先把请求写进流并 CloseSend，之后由调用方循环 Recv 读取输出。
 func (c *taskClient) RunTask(ctx context.Context, in *TaskReq, opts ...grpc.CallOption) (Task_RunTaskClient, error) {
 	stream, err := c.cc.NewStream(ctx, &_Task_serviceDesc.Streams[0], "/crocodile.task.Task/RunTask", opts...)
 	if err != nil {
@@ -422,6 +478,8 @@ func (c *taskClient) RunTask(ctx context.Context, in *TaskReq, opts ...grpc.Call
 	return x, nil
 }
 
+// Task_RunTaskClient 是客户端侧的流对象：
+// Recv 每次返回一块输出，读到 io.EOF 表示任务执行结束。
 type Task_RunTaskClient interface {
 	Recv() (*TaskResp, error)
 	grpc.ClientStream
@@ -439,7 +497,8 @@ func (x *taskRunTaskClient) Recv() (*TaskResp, error) {
 	return m, nil
 }
 
-// TaskServer is the server API for Task service.
+// TaskServer 是服务端接口，由 worker 侧的 TaskService 实现（见 schedule/grpc_impl.go）。
+// 实现方通过 Task_RunTaskServer.Send 把执行输出一块块推回 server。
 type TaskServer interface {
 	// run task return stream bytes
 	RunTask(*TaskReq, Task_RunTaskServer) error
@@ -453,10 +512,13 @@ func (*UnimplementedTaskServer) RunTask(req *TaskReq, srv Task_RunTaskServer) er
 	return status.Errorf(codes.Unimplemented, "method RunTask not implemented")
 }
 
+// RegisterTaskServer 把 TaskServer 的实现注册到 grpc.Server 上
 func RegisterTaskServer(s *grpc.Server, srv TaskServer) {
 	s.RegisterService(&_Task_serviceDesc, srv)
 }
 
+// _Task_RunTask_Handler 是 gRPC 框架的入口：先从流里反序列化出 TaskReq，
+// 再转调业务实现的 RunTask
 func _Task_RunTask_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(TaskReq)
 	if err := stream.RecvMsg(m); err != nil {
@@ -465,6 +527,7 @@ func _Task_RunTask_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(TaskServer).RunTask(m, &taskRunTaskServer{stream})
 }
 
+// Task_RunTaskServer 是服务端侧的流对象：Send 把一块输出写回调用方
 type Task_RunTaskServer interface {
 	Send(*TaskResp) error
 	grpc.ServerStream
@@ -478,6 +541,8 @@ func (x *taskRunTaskServer) Send(m *TaskResp) error {
 	return x.ServerStream.SendMsg(m)
 }
 
+// _Task_serviceDesc 描述这个服务：服务名、方法列表、流列表。
+// 注册、反射以及客户端调用的路径（/crocodile.task.Task/RunTask）都以它为准。
 var _Task_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "crocodile.task.Task",
 	HandlerType: (*TaskServer)(nil),
@@ -492,7 +557,9 @@ var _Task_serviceDesc = grpc.ServiceDesc{
 	Metadata: "core/proto/core.proto",
 }
 
-// HeartbeatClient is the client API for Heartbeat service.
+// ==================== Heartbeat 服务（server 侧实现，client 调用）====================
+// HeartbeatClient 是 client(worker) 使用的客户端接口：
+// 启动时调用 RegistryHost 注册，之后定时调用 SendHb 上报心跳。
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://godoc.org/google.golang.org/grpc#ClientConn.NewStream.
 type HeartbeatClient interface {
@@ -506,6 +573,7 @@ type heartbeatClient struct {
 	cc *grpc.ClientConn
 }
 
+// NewHeartbeatClient 用已有连接创建 Heartbeat 客户端
 func NewHeartbeatClient(cc *grpc.ClientConn) HeartbeatClient {
 	return &heartbeatClient{cc}
 }
@@ -528,7 +596,8 @@ func (c *heartbeatClient) SendHb(ctx context.Context, in *HeartbeatReq, opts ...
 	return out, nil
 }
 
-// HeartbeatServer is the server API for Heartbeat service.
+// HeartbeatServer 是服务端接口，由 server 侧的 HeartbeatService 实现（见 schedule/grpc_impl.go）。
+// 这两个方法都是普通的一元 RPC（一问一答），不是流。
 type HeartbeatServer interface {
 	// registry host
 	RegistryHost(context.Context, *RegistryReq) (*Empty, error)
@@ -547,10 +616,13 @@ func (*UnimplementedHeartbeatServer) SendHb(ctx context.Context, req *HeartbeatR
 	return nil, status.Errorf(codes.Unimplemented, "method SendHb not implemented")
 }
 
+// RegisterHeartbeatServer 把 HeartbeatServer 的实现注册到 grpc.Server 上
 func RegisterHeartbeatServer(s *grpc.Server, srv HeartbeatServer) {
 	s.RegisterService(&_Heartbeat_serviceDesc, srv)
 }
 
+// _Heartbeat_RegistryHost_Handler 是一元 RPC 的入口：
+// 反序列化请求 → 有拦截器就先过拦截器 → 调用业务实现。
 func _Heartbeat_RegistryHost_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RegistryReq)
 	if err := dec(in); err != nil {
@@ -569,6 +641,7 @@ func _Heartbeat_RegistryHost_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+// _Heartbeat_SendHb_Handler 是心跳一元 RPC 的入口，逻辑同 RegistryHost 的 Handler
 func _Heartbeat_SendHb_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(HeartbeatReq)
 	if err := dec(in); err != nil {
@@ -587,6 +660,7 @@ func _Heartbeat_SendHb_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+// _Heartbeat_serviceDesc 描述 Heartbeat 服务：两个一元方法，没有流
 var _Heartbeat_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "crocodile.task.Heartbeat",
 	HandlerType: (*HeartbeatServer)(nil),

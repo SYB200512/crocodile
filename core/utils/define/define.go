@@ -1,5 +1,6 @@
 package define
 
+//全局枚举和结构体：任务类型，状态，路由策略，日志结构等
 const (
 	// DefaultLimit set get total page
 	DefaultLimit = 20
@@ -93,7 +94,7 @@ func (tasktype TaskRespType) String() string {
 
 // GetID get task id in post
 type GetID struct {
-	ID string `json:"id" form:"id" binding:"required,len=18"`
+	ID string `json:"id" form:"id" binding:"required"`
 }
 
 // GetName get task name in post
@@ -141,7 +142,7 @@ type CreateAdminUser struct {
 
 // AdminChangeUser struct
 type AdminChangeUser struct {
-	ID       string `json:"id"  binding:"required,len=18"`       // user id
+	ID       string `json:"id"  binding:"required"`              // user id
 	Role     Role   `json:"role" binding:"required,min=1,max=3"` // 用户类型: 1 普通用户 2 管理员
 	Forbid   bool   `json:"forbid"`                              // 禁止用户: 1 未禁止 2 禁止登陆
 	Password string `json:"password"`                            // 用户密码 Common
@@ -209,7 +210,7 @@ type Task struct {
 	CreateBy          string      `json:"create_by"`                                    // 创建人
 	CreateByUID       string      `json:"create_byuid"`                                 // 创建人ID
 	HostGroup         string      `json:"host_group" `                                  // 主机组
-	HostGroupID       string      `json:"host_groupid" binding:"required,len=18"`       // 主机组ID
+	HostGroupID       string      `json:"host_groupid" binding:"required"`              // 主机组ID
 	Cronexpr          string      `json:"cronexpr" binding:"required,max=1000"`         // 执行任务表达式
 	Timeout           int         `json:"timeout" binding:"required,min=-1"`            // 任务超时时间 (s) -1 no limit
 	AlarmUserIds      []string    `json:"alarm_userids" binding:"required,max=10"`      // 报警用户 最多十个多个用户

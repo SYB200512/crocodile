@@ -15,6 +15,8 @@ import (
 
 // QueryIsInstall query system is installed
 func QueryIsInstall(c *gin.Context) {
+	//QueryIsInstall查询系统是否已安装
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -34,6 +36,8 @@ func QueryIsInstall(c *gin.Context) {
 
 // StartInstall install system
 func StartInstall(c *gin.Context) {
+	//StartInstall安装系统，包括创建数据库、创建用户、创建表结构等
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()

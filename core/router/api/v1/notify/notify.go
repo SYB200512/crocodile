@@ -13,6 +13,8 @@ import (
 
 // GetNotify get self notify
 func GetNotify(c *gin.Context) {
+	//GetNotify根据用户ID返回用户的所有通知，包括通知类型、通知内容、通知时间、通知状态
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -29,6 +31,8 @@ func GetNotify(c *gin.Context) {
 
 // ReadNotify make notify status is read
 func ReadNotify(c *gin.Context) {
+	//ReadNotify根据通知ID将通知状态设置为已读
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()

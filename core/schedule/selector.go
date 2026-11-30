@@ -25,6 +25,7 @@ func init() {
 }
 
 // GetRoutePolicy return a type Next, it will return a host
+// 作用：根据路由策略获取路由策略函数，返回路由策略函数，路由策略函数用于选择下一个运行主机
 func GetRoutePolicy(hgid string, routepolicy define.RoutePolicy) Next {
 	switch routepolicy {
 	case define.Random:
@@ -41,6 +42,7 @@ func GetRoutePolicy(hgid string, routepolicy define.RoutePolicy) Next {
 }
 
 // getOnlineHosts return online worker host info
+// 作用：根据主机组ID获取在线主机信息，返回在线主机信息列表，如果主机组不存在或主机组中没有在线主机，返回空列表
 func getOnlineHosts(hgid string) ([]*define.Host, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -77,6 +79,7 @@ func getOnlineHosts(hgid string) ([]*define.Host, error) {
 var defaultRoutePolicy = random
 
 // random return a Next func,it will random return host
+// 选worker的策略：随机选择一个在线主机，作用：随机选择一个在线主机，返回随机选择的主机
 func random(hgid string) Next {
 	log.Debug("add Next func Random")
 	return func() *define.Host {
@@ -91,6 +94,7 @@ func random(hgid string) Next {
 }
 
 // roundRobin return a Next func,it will RoundRobin return host
+// 选worker的策略：轮询选择一个主机，作用：轮询选择一个主机，返回轮询选择的主机
 func roundRobin(hgid string) Next {
 	log.Debug("add Next func RoundRobin")
 	var i = rand.Int()
@@ -107,6 +111,7 @@ func roundRobin(hgid string) Next {
 }
 
 // weight return a Next Func,it will return host by host weight
+// 选worker的策略：根据主机权重选择一个主机，作用：根据主机权重选择一个主机，返回权重选择的主机
 func weight(hgid string) Next {
 	log.Debug("add Next func Weight")
 	return func() *define.Host {
@@ -134,6 +139,8 @@ func weight(hgid string) Next {
 }
 
 // leastTask return a Next Func, it will return host by leaset host running task
+// 选worker的策略：根据主机运行任务数选择一个主机，作用：根据主机运行任务数选择一个主机，返回选择的主机
+// 作用：根据主机运行任务数选择一个主机，返回选择的主机
 func leastTask(hgid string) Next {
 	log.Debug("add Next func LeastTask")
 	return func() *define.Host {

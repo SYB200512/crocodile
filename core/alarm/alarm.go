@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
-	"time"
 	"strconv"
+	"time"
 
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/common/notify"
@@ -39,7 +39,7 @@ var send sendNotify
 // errMsg
 // errTaskTypeStr
 // errTask name[id]
-
+// const:初始化报警模板
 const (
 	title     = "任务通知 {{ .TaskName }}[{{ .TaskID }}]"
 	alarmtmpl = `任务名称    : {{ .TaskName }}
@@ -56,6 +56,7 @@ const (
 )
 
 // InitAlarm init alarm notify
+// 初始化作用：根据报警配置初始化报警通知器
 func InitAlarm() {
 	log.Info("start init alarm")
 	send = sendNotify{}
@@ -101,6 +102,9 @@ func InitAlarm() {
 }
 
 // JudgeNotify send notify to user
+// 判断是否需要发送报警通知，根据任务运行状态和报警配置判断是否需要报警通知
+// 1. 如果任务报警状态为-2，当任务运行完成时发送报警通知
+// 2. 如果任务报警状态为任务运行状态，当任务运行状态改变时发送报警通知
 func JudgeNotify(tasklog *define.Log) {
 	taskdata, err := model.GetTaskByID(context.Background(), tasklog.RunByTaskID)
 	if err != nil {
@@ -143,6 +147,8 @@ func JudgeNotify(tasklog *define.Log) {
 	}
 }
 
+// notifymsg:报警通知消息结构体
+// 用于存储报警通知消息的字段，包括任务ID、任务名称、开始时间、结束时间、状态、总运行时间、报警用户ID、错误任务ID、错误任务名称、错误任务类型、错误信息
 type notifymsg struct {
 	TaskID         string   `json:"task_id"`
 	TaskName       string   `json:"task_name"`
@@ -158,6 +164,9 @@ type notifymsg struct {
 }
 
 // sendalarm will send notify to task's alarm users
+// 发送报警通知到任务的报警用户，根据报警配置发送报警通知
+// 1. 发送报警通知到报警用户的邮箱、钉钉、微信、Slack、Telegram、Webhook等
+// 2. 报警通知包含任务名称、任务ID、开始时间、结束时间、状态、总运行时间、错误任务ID、错误任务名称、错误任务类型、错误信息等
 func sendalarm(notifyuids []string, taskname, taskid, starttime, endtime, status, totalruntime,
 	errmsg, errtasktypestr, errtaskname, errtaskid string) error {
 	log.Info("start send alarm", zap.Strings("uids", notifyuids), zap.String("task", taskname))
@@ -193,7 +202,7 @@ func sendalarm(notifyuids []string, taskname, taskid, starttime, endtime, status
 		if user.Telegram != "" {
 			alarmTelegram = append(alarmTelegram, user.Telegram)
 		}
-		alarmUsernNames = append(alarmUsernNames,user.Name)
+		alarmUsernNames = append(alarmUsernNames, user.Name)
 	}
 
 	notifymsg := notifymsg{

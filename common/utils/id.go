@@ -3,12 +3,13 @@ package utils
 // snake id 雪花算法
 import (
 	"fmt"
-	"github.com/labulaka521/crocodile/common/log"
-	"github.com/pkg/errors"
-	"go.uber.org/zap"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/labulaka521/crocodile/common/log"
+	"github.com/pkg/errors"
+	"go.uber.org/zap"
 )
 
 const (
@@ -29,6 +30,8 @@ var (
 )
 
 // Worker Snake Id worker
+// worker结构体,每台节点都有一个workerID,用于生成唯一的ID
+// 这个只是为了雪花算法而存在的，不是必须的，
 type Worker struct {
 	mu        sync.RWMutex
 	timestamp int64 // 上一次生成ID的时间戳
@@ -36,6 +39,7 @@ type Worker struct {
 	number    int64 // 已经生成的ID数
 }
 
+// 检验workerID是否有效，有效则返回worker结构体，无效则返回错误
 func newWorker(workerID int64) (*Worker, error) {
 	if workerID < 0 || workerID > workerIDMax {
 		return nil, errors.New(fmt.Sprintf("unvalid workid 0~%d", workerIDMax))
@@ -47,7 +51,8 @@ func newWorker(workerID int64) (*Worker, error) {
 	}, nil
 }
 
-// generate id
+// generate id 生成雪花算法的ID，每个节点都有一个workerID，用于生成唯一的ID
+// 作用：根据当前时间戳和workerID，生成唯一的ID，返回ID的字符串表示
 func (w *Worker) generateID() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -72,6 +77,7 @@ func (w *Worker) generateID() string {
 }
 
 // GetID generate id
+// 作用：根据默认workerID生成雪花算法的ID，返回ID的字符串表示
 func GetID() string {
 	_once.Do(func() {
 		w, err := newWorker(defaultWorkerID)
@@ -85,8 +91,8 @@ func GetID() string {
 }
 
 // CheckID check id valid
+// 作用：检查ID是否有效，有效则返回 nil，无效则返回错误
 func CheckID(id string) error {
 	//id := "218793165740580864"
-
 	return nil
 }

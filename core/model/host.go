@@ -20,6 +20,7 @@ const (
 )
 
 // RegistryToUpdateHost refistry new host
+// worker注册时，刷新worker的权重、版本、最后更新时间、备注，最后活跃时间设置为当前时间
 func RegistryToUpdateHost(ctx context.Context, req *pb.RegistryReq) error {
 	updatesql := `UPDATE crocodile_host set weight=?,version=?,lastUpdateTimeUnix=?,remark=? WHERE addr=?`
 	conn, err := db.GetConn(ctx)
@@ -37,11 +38,12 @@ func RegistryToUpdateHost(ctx context.Context, req *pb.RegistryReq) error {
 	if err != nil {
 		return fmt.Errorf("stmt.ExecContext faled: %w", err)
 	}
-	
+
 	return nil
 }
 
 // RegistryNewHost refistry new host
+// 注册新主机：根据主机地址注册新主机，返回值为string类型，如果注册成功，返回主机ID，否则返回空字符串
 func RegistryNewHost(ctx context.Context, req *pb.RegistryReq) (string, error) {
 	hostsql := `INSERT INTO crocodile_host 
 					(id,
@@ -91,6 +93,7 @@ func RegistryNewHost(ctx context.Context, req *pb.RegistryReq) (string, error) {
 }
 
 // UpdateHostHearbeat update host last recv hearbeat time
+// worker每15秒发送一次心跳，更新主机最后接收心跳时间，返回值为error类型，如果更新成功，返回nil，否则返回错误信息
 func UpdateHostHearbeat(ctx context.Context, ip string, port int32, runningtasks []string) error {
 	updatesql := `UPDATE crocodile_host set lastUpdateTimeUnix=?,runningTasks=? WHERE addr=?`
 	conn, err := db.GetConn(ctx)
@@ -121,6 +124,7 @@ func UpdateHostHearbeat(ctx context.Context, ip string, port int32, runningtasks
 }
 
 // get host by addr or id
+// 根据主机地址或主机ID查询主机信息，返回值为 []*define.Host 类型，包含主机的所有信息
 func getHosts(ctx context.Context, addr string, ids []string, offset, limit int) ([]*define.Host, int, error) {
 	getsql := `SELECT 
 					id,
@@ -220,6 +224,7 @@ func GetHosts(ctx context.Context, offset, limit int) ([]*define.Host, int, erro
 }
 
 // GetHostByAddr get host by addr
+// 根据主机地址查询主机信息，返回值为 *define.Host 类型，包含主机的所有信息
 func GetHostByAddr(ctx context.Context, addr string) (*define.Host, error) {
 	hosts, _, err := getHosts(ctx, addr, nil, 0, 0)
 	if err != nil {
@@ -231,7 +236,8 @@ func GetHostByAddr(ctx context.Context, addr string) (*define.Host, error) {
 	return hosts[0], nil
 }
 
-// ExistAddr check already exist
+// ExistAddr check already exist host by addr
+// 根据主机地址查询主机是否存在，返回值为 *define.Host 类型，包含主机的所有信息
 func ExistAddr(ctx context.Context, addr string) (*define.Host, bool, error) {
 	hosts, _, err := getHosts(ctx, addr, nil, 0, 0)
 	if err != nil {
@@ -244,6 +250,7 @@ func ExistAddr(ctx context.Context, addr string) (*define.Host, bool, error) {
 }
 
 // GetHostByID get host by hostid
+// 根据主机ID查询主机信息，返回值为 *define.Host 类型，包含主机的所有信息
 func GetHostByID(ctx context.Context, id string) (*define.Host, error) {
 	hosts, _, err := getHosts(ctx, "", []string{id}, 0, 0)
 	if err != nil {
@@ -258,6 +265,7 @@ func GetHostByID(ctx context.Context, id string) (*define.Host, error) {
 }
 
 // GetHostByIDS get hosts by hostids
+// 根据主机ID列表查询主机信息，返回值为 []*define.Host 类型，包含主机的所有信息
 func GetHostByIDS(ctx context.Context, ids []string) ([]*define.Host, error) {
 	hosts, _, err := getHosts(ctx, "", ids, 0, 0)
 	if err != nil {
@@ -267,6 +275,7 @@ func GetHostByIDS(ctx context.Context, ids []string) ([]*define.Host, error) {
 }
 
 // StopHost will stop run worker in hostid
+// 根据主机ID停止主机运行，返回值为error类型，如果停止成功，返回nil，否则返回错误信息
 func StopHost(ctx context.Context, hostid string, stop bool) error {
 	stopsql := `UPDATE crocodile_host SET stop=? WHERE id=?`
 	conn, err := db.GetConn(ctx)
@@ -287,6 +296,7 @@ func StopHost(ctx context.Context, hostid string, stop bool) error {
 }
 
 // DeleteHost will delete host
+// 根据主机ID删除主机，返回值为error类型，如果删除成功，返回nil，否则返回错误信息
 func DeleteHost(ctx context.Context, hostid string) error {
 	err := StopHost(ctx, hostid, true)
 	if err != nil {
@@ -311,6 +321,7 @@ func DeleteHost(ctx context.Context, hostid string) error {
 }
 
 // delete from slice
+// 从字符串切片中删除指定的字符串，返回值为删除后的字符串片，以及是否删除成功
 func deletefromslice(deleteid string, ids []string) ([]string, bool) {
 	var existid = -1
 	for index, id := range ids {

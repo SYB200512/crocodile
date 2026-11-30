@@ -17,6 +17,7 @@ import (
 )
 
 // LoginUser login user
+// 根据用户名和密码登录用户，返回值为string类型，包含用户ID
 func LoginUser(ctx context.Context, name string, password string) (string, error) {
 	var (
 		hashpassword string
@@ -228,6 +229,7 @@ func GetUsers(ctx context.Context, uids []string, offset, limit int) ([]define.U
 
 // AdminChangeUser admin change user some column define.AdminChangeUser
 // func AdminChangeUser(ctx context.Context, adminuser *define.AdminChangeUser) error {
+// 根据用户ID修改用户信息，返回值为error类型，如果修改成功，返回nil，否则返回错误信息
 func AdminChangeUser(ctx context.Context, id string, role define.Role, forbid bool, password, remark string) error {
 	var (
 		changeuser   string

@@ -1,15 +1,17 @@
 package middleware
 
 import (
+	"strings"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/core/utils/resp"
 	"go.uber.org/zap"
-	"strings"
-	"time"
 )
 
 // ZapLogger zap logget middle
+// 记录所有请求的详细信息，包括请求方法、请求路径、请求IP、请求体大小、响应状态码、响应体大小
 func ZapLogger() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		start := time.Now()

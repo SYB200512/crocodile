@@ -34,11 +34,17 @@ func main() {
 	version.Commit = c
 	version.Version = v
 	version.BuildDate = d
+	// 初始化cobra命令
 	rootCmd := &cobra.Command{Use: "crocodile"}
+	// 添加子命令
 	rootCmd.AddCommand(cmd.Client())
+	// 添加server命令
 	rootCmd.AddCommand(cmd.Server())
+	// 添加version命令
 	rootCmd.AddCommand(cmd.Version())
+	// 添加generatepemkey命令，作用：生成crocodile的pem密钥对
 	rootCmd.AddCommand(cmd.GeneratePemKey())
+	//rootCmd.Execute()：执行cobra命令
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Println("rootCmd.Execute failed", err.Error())
 	}

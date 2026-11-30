@@ -27,12 +27,15 @@ const (
 
 var (
 	// cachepool
+	// 缓存池，用于缓存任务运行日志
 	cachepool = sync.Pool{
 		New: func() interface{} {
 			return NewLogCache()
 		},
 	}
 
+	// bytepool
+	// 字节数组池，用于缓存任务运行日志的字节数组
 	bytepool = sync.Pool{
 		New: func() interface{} {
 			return make([]byte, 0, defaultCacheCap)
@@ -44,6 +47,7 @@ var (
 
 // LogCacher Write buf,ReadOnly from buf
 // a stream write and read
+// LogCacher接口，用于缓存任务运行日志
 type LogCacher interface {
 	// Read byte, but it not clean reader data
 	// ReadOnly read data from buf
@@ -96,6 +100,7 @@ type LogCache struct {
 }
 
 // NewLogCache return impl LogCache struct
+// 作用：创建一个LogCache结构体，用于缓存任务运行日志
 func NewLogCache() LogCacher {
 	buf := make([]byte, 0, defaultCacheCap)
 	var logcache = LogCache{
@@ -108,6 +113,7 @@ func NewLogCache() LogCacher {
 }
 
 // ReadOnly Get data from buf
+// 作用：从缓存中读取数据，返回读取的字节数和错误信息
 func (l *LogCache) ReadOnly(p []byte, off int) (n int, err error) {
 	bufcount := l.count
 	countp := len(p)
@@ -153,6 +159,7 @@ func (l *LogCache) ReadOnly(p []byte, off int) (n int, err error) {
 }
 
 // Write recv byte and write buf
+// 作用：将接收到的字节写入缓存中，返回写入的字节数和错误信息
 func (l *LogCache) Write(p []byte) (n int, err error) {
 	// n, err = l.buf.Write(p)
 	l.count += len(p)
@@ -161,6 +168,7 @@ func (l *LogCache) Write(p []byte) (n int, err error) {
 }
 
 // WriteString Write String to buf
+// 作用：将字符串写入缓存中，返回写入的字节数和错误信息
 func (l *LogCache) WriteString(p string) (n int, err error) {
 	now := time.Now().Local().Format("2006-01-02 15:04:05: ")
 	w := now + p + "\n"
@@ -171,6 +179,7 @@ func (l *LogCache) WriteString(p string) (n int, err error) {
 }
 
 // WriteStringf Write Tmpl string format to buf
+// 作用：将格式化后的字符串写入缓存中，返回写入的字节数和错误信息
 func (l *LogCache) WriteStringf(tmpl string, args ...interface{}) (n int, err error) {
 	now := time.Now().Local().Format("2006-01-02 15:04:05: ") + fmt.Sprintf(tmpl, args...) + "\n"
 	n, err = l.buf.WriteString(now)
@@ -179,12 +188,14 @@ func (l *LogCache) WriteStringf(tmpl string, args ...interface{}) (n int, err er
 }
 
 // Close will stop read data
+// 作用：关闭缓存，停止读取数据，清空缓存
 func (l *LogCache) Close() {
 	l.close = true
 	bytepool.Put(l.buffer[0:0])
 }
 
 // Clean clean all data
+// 作用：清空缓存，将缓存中的数据重置为默认值
 func (l *LogCache) Clean() {
 	// l.buf.Reset()
 	l.count = 0
@@ -194,12 +205,14 @@ func (l *LogCache) Clean() {
 }
 
 // ReadAll will Get All recv data
+// 作用：从缓存中读取所有数据，返回读取的字符串
 func (l *LogCache) ReadAll() (p string) {
 	p = string(l.buffer)
 	return
 }
 
 // GetCode return task return code
+// 作用：获取任务的返回码，默认返回0，如果缓存中数据不足3字节，返回默认值0
 func (l *LogCache) GetCode() int {
 	if l.count >= 5 {
 		codebyte := l.buffer[l.count-3:]
@@ -218,11 +231,13 @@ func (l *LogCache) GetCode() int {
 }
 
 // Save save task run data
+// 作用：将任务运行数据保存到缓存中，用于后续获取
 func (l *LogCache) Save(data interface{}) {
 	l.resdata = data
 }
 
 // Get task run host data
+// 作用：从缓存中获取任务运行数据，返回任务运行数据
 func (l *LogCache) Get() interface{} {
 	return l.resdata
 }
@@ -293,11 +308,13 @@ func (l *LogCache) Get() interface{} {
 // }
 
 // SetTaskStatus will be set task status is running or stop
+// 作用：设置任务运行状态，参数为任务运行状态，返回值为void
 func (l *LogCache) SetTaskStatus(status define.TaskStatus) {
 	l.status = status
 }
 
 // GetTaskStatus will be set task status is running or stop
+// 作用：获取任务运行状态，返回任务运行状态
 func (l *LogCache) GetTaskStatus() define.TaskStatus {
 	return l.status
 }

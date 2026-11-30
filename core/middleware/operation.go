@@ -34,6 +34,7 @@ var moduleMap = map[string]string{
 }
 
 // Oprtation save all user operate log
+// 操作审计：记录谁在什么时候操作了什么模块，操作了什么字段，操作了什么值
 func Oprtation() func(c *gin.Context) {
 	return func(c *gin.Context) {
 
@@ -326,7 +327,7 @@ func Oprtation() func(c *gin.Context) {
 				newData = *hostgroupData
 			case task:
 				taskData, err := model.GetTaskByName(ctx, name)
-				if err != nil  {
+				if err != nil {
 					log.Error("model.GetTaskByName", zap.String("name", name), zap.Error(err))
 					c.Next()
 					return
@@ -401,6 +402,7 @@ func Oprtation() func(c *gin.Context) {
 	}
 }
 
+// parseColumn 解析结构体字段，将字段值添加到define.Column结构体中，precm为父结构体的注释,
 func parseColumn(oldData, newData interface{}, columns *[]define.Column, precm string) {
 	oldt := reflect.TypeOf(oldData)
 
@@ -502,6 +504,7 @@ func parseColumn(oldData, newData interface{}, columns *[]define.Column, precm s
 }
 
 // parsestruct get struct tag comment and struct's value
+// parsestruct 解析结构体字段，将字段值添加到define.Column结构体中，precm为父结构体的注释
 func parsestruct(structdata interface{},
 	isold bool, /*judge value is old or new */
 	columns *[]define.Column,

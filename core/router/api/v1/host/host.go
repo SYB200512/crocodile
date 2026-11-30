@@ -24,6 +24,8 @@ import (
 // @Router /api/v1/host [get]
 // @Security ApiKeyAuth
 func GetHost(c *gin.Context) {
+	//GetHost返回所有注册Worker主机
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -62,6 +64,8 @@ func GetHost(c *gin.Context) {
 // @Router /api/v1/host/stop [put]
 // @Security ApiKeyAuth
 func ChangeHostState(c *gin.Context) {
+	//ChangeHostState改变主机状态，停止或启动主机
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -109,6 +113,8 @@ Next:
 // @Router /api/v1/host [delete]
 // @Security ApiKeyAuth
 func DeleteHost(c *gin.Context) {
+	//DeleteHost删除主机
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -154,6 +160,8 @@ func DeleteHost(c *gin.Context) {
 // @Router /api/v1/host/select [get]
 // @Security ApiKeyAuth
 func GetSelect(c *gin.Context) {
+	//这是给前端下拉选择框使用，返回主机名称和主机ID
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()

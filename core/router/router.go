@@ -36,11 +36,13 @@ import (
 	"google.golang.org/grpc"
 )
 
-// NewHTTPRouter create http.Server
+// 初始化HTTP路由
 func NewHTTPRouter() *http.Server {
 	//gin.SetMode("release")
+	//创建Gin路由实例
 	router := gin.New()
 
+	// 配置静态文件服务
 	fs := &assetfs.AssetFS{
 		Asset:     asset.Asset,
 		AssetDir:  asset.AssetDir,
@@ -48,7 +50,9 @@ func NewHTTPRouter() *http.Server {
 		Prefix:    "web/crocodile",
 	}
 
+	// 配置静态文件服务
 	router.StaticFS("/crocodile", fs)
+	// 配置静态文件服务，将 /static 路径下的文件重定向到 /crocodile/static 路径下
 	router.GET("/static/*url", func(c *gin.Context) {
 		pre, exist := c.Params.Get("url")
 		if !exist {
@@ -56,20 +60,26 @@ func NewHTTPRouter() *http.Server {
 		}
 		c.Redirect(http.StatusMovedPermanently, "/crocodile/static"+pre)
 	})
+	// 配置静态文件服务，将 /favicon.ico 路径下的文件重定向到 /crocodile/favicon.ico 路径下
 	router.GET("/favicon.ico", func(c *gin.Context) {
 		c.Redirect(http.StatusMovedPermanently, "/crocodile/favicon.ico")
 	})
+	// 配置静态文件服务，将 /index.html 路径下的文件重定向到 /crocodile 路径下
 	router.GET("/index.html", func(c *gin.Context) {
 		c.Redirect(http.StatusMovedPermanently, "/crocodile")
 	})
 
+	// 配置pprof路由
 	pprof.Register(router)
+	// 配置swagger路由
 	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
 	//gin.SetMode(gin.ReleaseMode)
-	//,
+	// 配置中间件
 	router.Use(gin.Recovery(), middleware.ZapLogger(), middleware.PermissionControl(), middleware.Oprtation())
 
+	// 配置API路由
 	v1 := router.Group("/api/v1")
+	// 配置用户路由
 	ru := v1.Group("/user")
 	{
 		ru.POST("/registry", user.RegistryUser) // only admin // 管理员创建了新的用户。。。
@@ -84,6 +94,7 @@ func NewHTTPRouter() *http.Server {
 		ru.GET("/alarmstatus", user.GetAlarmStatus)
 		ru.GET("/operate", user.GetOperateLog)
 	}
+	// 配置主机分组路由
 	rhg := v1.Group("/hostgroup")
 	{
 		rhg.GET("", hostgroup.GetHostGroups)
@@ -93,6 +104,7 @@ func NewHTTPRouter() *http.Server {
 		rhg.GET("/select", hostgroup.GetSelect)
 		rhg.GET("/hosts", hostgroup.GetHostsByIHGID)
 	}
+	// 配置任务路由
 	rt := v1.Group("/task")
 	{
 		rt.GET("", task.GetTasks)
@@ -113,6 +125,7 @@ func NewHTTPRouter() *http.Server {
 		rt.GET("/cron", task.ParseCron)
 		rt.GET("/select", task.GetSelect)
 	}
+	// 配置主机路由
 	rh := v1.Group("/host")
 	{
 		rh.GET("", host.GetHost)
@@ -120,12 +133,13 @@ func NewHTTPRouter() *http.Server {
 		rh.DELETE("", host.DeleteHost)
 		rh.GET("/select", host.GetSelect)
 	}
-
+	// 配置通知路由
 	rn := v1.Group("/notify")
 	{
 		rn.GET("", notify.GetNotify)
 		rn.PUT("", notify.ReadNotify)
 	}
+	// 配置安装路由
 	ri := v1.Group("/install")
 	{
 		ri.GET("/status", install.QueryIsInstall)
@@ -133,10 +147,11 @@ func NewHTTPRouter() *http.Server {
 		ri.GET("/version", install.QueryVersion)
 	}
 	// if nor find router, will rediret to /crocodile/
+	// 配置NoRouter路由，将所有未匹配的路由重定向到 /crocodile/ 路径下
 	router.NoRoute(func(c *gin.Context) {
 		c.Redirect(http.StatusMovedPermanently, "/crocodile/")
 	})
-
+	// 配置HTTP服务器
 	httpSrv := &http.Server{
 		Handler: router,
 		// ReadTimeout:  config.CoreConf.Server.MaxHTTPTime.Duration,
@@ -146,6 +161,7 @@ func NewHTTPRouter() *http.Server {
 }
 
 // GetListen get listen addr by server or client
+// 根据运行模式获取监听地址
 func GetListen(mode define.RunMode) (net.Listener, error) {
 	var (
 		addr string
@@ -170,6 +186,7 @@ func GetListen(mode define.RunMode) (net.Listener, error) {
 }
 
 // Run start run http or grpc Server
+// 根据运行模式启动HTTP或gRPC服务器
 func Run(mode define.RunMode, lis net.Listener) error {
 	var (
 		gRPCServer *grpc.Server
@@ -178,6 +195,7 @@ func Run(mode define.RunMode, lis net.Listener) error {
 		m          cmux.CMux
 	)
 
+	// 配置gRPC服务器
 	gRPCServer, err = schedule.NewgRPCServer(mode)
 	if err != nil {
 		return err
@@ -210,12 +228,14 @@ func Run(mode define.RunMode, lis net.Listener) error {
 	//	log.Info("start run grpc server", zap.String("addr", lis.Addr().String()))
 	//}
 
+	//启动异步函数，用于关闭连接和优雅关闭服务器
 	go tryDisConn(gRPCServer, httpServer, mode)
 	return m.Serve()
 }
 
 // tryDisConn will close grpc and http conn
 // if time rather than 10s, will immediately close
+// 尝试关闭gRPC服务器和HTTP服务器的连接
 func tryDisConn(gRPCServer *grpc.Server, httpServer *http.Server, mode define.RunMode) {
 
 	signals := make(chan os.Signal, 1)

@@ -17,6 +17,8 @@ import (
 )
 
 // SaveLog  save task reps log
+// 保存任务响应日志到数据库
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func SaveLog(ctx context.Context, l *define.Log) error {
 	log.Info("start save tasklog", zap.String("task", l.Name))
 	savesql := `INSERT INTO crocodile_log
@@ -61,6 +63,7 @@ func SaveLog(ctx context.Context, l *define.Log) error {
 }
 
 // GetLog get task resp log by taskid
+// 根据任务ID查询任务响应日志，返回值为 []*define.Log 类型，包含任务响应日志的所有信息
 func GetLog(ctx context.Context, taskname string, status int, offset, limit int) ([]*define.Log, int, error) {
 	logs := []*define.Log{}
 	getsql := `SELECT 
@@ -147,7 +150,9 @@ func GetLog(ctx context.Context, taskname string, status int, offset, limit int)
 	return logs, count, nil
 }
 
-// GetTreeLog get tree log data
+// GetTreeLog get tree log data by taskid
+// 根据任务ID查询任务响应日志树，返回值为 []*define.TaskStatusTree 类型，包含任务响应日志树的所有信息
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func GetTreeLog(ctx context.Context, id string, startTime int64) ([]*define.TaskStatusTree, error) {
 	sqlget := `SELECT taskresps FROM crocodile_log WHERE starttime=? AND taskid=?`
 	conn, err := db.GetConn(ctx)
@@ -274,6 +279,9 @@ Next:
 }
 
 // CleanTaskLog clean old task from time ago
+// 根据任务ID或任务名称删除旧的任务响应日志
+// 返回值为int64类型，包含删除的行数
+// 返回值为error类型，如果删除成功，返回nil，否则返回错误信息
 func CleanTaskLog(ctx context.Context, name, taskid string, deletetime int64) (int64, error) {
 	delsql := `DELETE FROM crocodile_log WHERE starttime < ?`
 	args := []interface{}{deletetime}
@@ -308,6 +316,8 @@ func CleanTaskLog(ctx context.Context, name, taskid string, deletetime int64) (i
 }
 
 // SaveOperateLog save all user change operate
+// 保存所有操作日志到数据库
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func SaveOperateLog(ctx context.Context,
 	c *gin.Context, uid, username string,
 	role define.Role, method, module, modulename string,
@@ -350,6 +360,9 @@ func SaveOperateLog(ctx context.Context,
 	return nil
 }
 
+// GetOperate get operate log by uid, username, method, module
+// 根据用户ID、用户名、方法、模块查询操作日志，返回值为 []*define.OperateLog 类型，包含操作日志的所有信息
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 // GetOperate get operate log
 func GetOperate(ctx context.Context, uid, username, method, module string, limit, offset int) ([]define.OperateLog, int, error) {
 	getsql := `SELECT 
@@ -411,7 +424,6 @@ func GetOperate(ctx context.Context, uid, username, method, module string, limit
 	}
 	defer rows.Close()
 
-
 	for rows.Next() {
 		var (
 			err         error
@@ -450,6 +462,8 @@ func GetOperate(ctx context.Context, uid, username, method, module string, limit
 }
 
 // SaveNewNotify save new notify
+// 保存新的通知到数据库
+// 返回值为error类型，如果保存成功，返回nil，否则返回错误信息
 func SaveNewNotify(ctx context.Context, notify define.Notify) error {
 	savesql := `INSERT INTO crocodile_notify
 				(
@@ -492,7 +506,9 @@ func SaveNewNotify(ctx context.Context, notify define.Notify) error {
 	return nil
 }
 
-// GetNotifyByUID get user's notify
+// GetNotifyByUID get user's notify by uid
+// 根据用户ID查询用户未读通知，返回值为 []*define.Notify 类型，包含用户未读通知的所有信息
+// 返回值为error类型，如果查询成功，返回nil，否则返回错误信息
 func GetNotifyByUID(ctx context.Context, uid string) ([]define.Notify, error) {
 	getsql := `SELECT 
 					id,notyfytype,title,content,notifytime
@@ -532,6 +548,8 @@ func GetNotifyByUID(ctx context.Context, uid string) ([]define.Notify, error) {
 }
 
 // NotifyRead make notify status is readed
+// 根据通知ID和用户ID更新通知状态为已读
+// 返回值为error类型，如果更新成功，返回nil，否则返回错误信息
 func NotifyRead(ctx context.Context, id int, uid string) error {
 	args := []interface{}{true, uid}
 	updatesql := `UPDATE crocodile_notify SET is_read=? WHERE notifyuid=?`

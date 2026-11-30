@@ -18,6 +18,7 @@ type Claims struct {
 }
 
 // GenerateToken generate get token for uid
+// 作用：根据用户ID和用户名生成JWT token，过期时间为7天
 func GenerateToken(uid string, username string) (token string, err error) {
 	var (
 		now         time.Time
@@ -43,6 +44,7 @@ func GenerateToken(uid string, username string) (token string, err error) {
 }
 
 // ParseToken parse token is valid
+// 作用：解析JWT token，返回token的声明字段，获取用户ID和用户名
 func ParseToken(token string) (claims *Claims, err error) {
 	var (
 		tokenClaims *jwt.Token

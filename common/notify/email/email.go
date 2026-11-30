@@ -15,6 +15,7 @@ import (
 )
 
 // SMTP is email conf
+// 作用：定义SMTP邮件配置，包括SMTP主机、端口、用户名、密码、发件人、是否使用TLS、是否匿名发送和是否跳过验证
 type SMTP struct {
 	SMTPHost   string
 	Port       int
@@ -26,7 +27,8 @@ type SMTP struct {
 	SkipVerify bool
 }
 
-// NewSMTP return a tls Smtp
+// NewSMTP return a tls Smtp Sender
+// 作用：初始化SMTP邮件发送器
 func NewSMTP(smtphost string, port int, username, password, from string, tls, anonymous, skipVerify bool) notify.Sender {
 	return &SMTP{
 		SMTPHost:   smtphost,
@@ -41,6 +43,8 @@ func NewSMTP(smtphost string, port int, username, password, from string, tls, an
 }
 
 // Send send email to user
+// 作用：用户调用该方法发送邮件通知到目标邮箱
+// 主要是进行邮箱地址的校验和格式化，具体的发送邮件操作在sendMail方法中
 func (s *SMTP) Send(tos []string, title, content string) error {
 	if s.SMTPHost == "" {
 		return fmt.Errorf("address is necessary")
@@ -82,6 +86,7 @@ func (s *SMTP) Send(tos []string, title, content string) error {
 }
 
 // sendMail will send mail to user
+// 作用：发送邮件通知到目标邮箱的具体实现方法
 func (s *SMTP) sendMail(auth smtp.Auth, to []string, msg []byte) (err error) {
 	if err := validateLine(s.From); err != nil {
 		return err
@@ -162,6 +167,9 @@ func (s *SMTP) sendMail(auth smtp.Auth, to []string, msg []byte) (err error) {
 
 }
 
+// validateLine validate line
+// 作用：校验SMTP邮件配置中的发件人、收件人、主题和内容是否符合SMTP协议
+// 主要是检查是否包含换行符和回车符
 func validateLine(line string) error {
 	if strings.ContainsAny(line, "\n\r") {
 		return fmt.Errorf("smtp: A line must not contain CR or LF")

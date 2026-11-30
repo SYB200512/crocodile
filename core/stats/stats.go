@@ -12,7 +12,6 @@ import (
 // goroutinue total
 // 占用内存
 // 任务总数
-//
 var (
 
 // GuageVecApiDuration = prometheus.NewGaugeFunc(opts prometheus.GaugeOpts, function func() float64)
@@ -22,6 +21,7 @@ var (
 // http://ip:9100/metrics
 func Stats() {
 
+	// 监控数据项
 	http.Handle("/metrics", promhttp.Handler())
 	log.Fatal(http.ListenAndServe("0.0.0.0:9100", nil))
 	// promhttp.Handler

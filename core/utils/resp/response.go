@@ -1,5 +1,7 @@
 package resp
 
+//统一的HTTP响应结构体，包含状态码、消息、数据、数据数量
+
 import (
 	"github.com/gin-gonic/gin"
 )

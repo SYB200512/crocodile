@@ -15,12 +15,14 @@ var (
 )
 
 // Telegram conf
+// 作用：定义Telegram通知配置结构体，包含Telegram Bot Token和Telegram Bot实例
 type Telegram struct {
 	token string
 	bot   *tb.Bot
 }
 
 // NewTelegram init telegram
+// 作用：初始化Telegram通知配置结构体，设置Telegram Bot Token和HTTP客户端超时时间10秒
 func NewTelegram(token string) (notify.Sender, error) {
 	telegram := &Telegram{
 		token: token,
@@ -53,6 +55,7 @@ func NewTelegram(token string) (notify.Sender, error) {
 }
 
 // Send will send notify to channel
+// 作用：发送Telegram通知消息到Telegram渠道，将通知内容和标题格式化为Telegram通知消息格式
 func (t *Telegram) Send(tos []string, title string, content string) error {
 	for _, id := range tos {
 		uid, err := strconv.Atoi(id)

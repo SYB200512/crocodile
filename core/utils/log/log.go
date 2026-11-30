@@ -1,10 +1,12 @@
 package log
 
+//日志初始化：根据配置文件初始化日志记录器，设置日志路径、级别、压缩、最大大小、最大备份数、最大年龄、格式等
 import (
 	"fmt"
+	"os"
+
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/core/config"
-	"os"
 )
 
 // Init init zap log

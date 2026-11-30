@@ -16,6 +16,7 @@ import (
 )
 
 // CreateHostgroup create hostgroup
+// 创建主机分组，返回值为error类型，如果创建成功，返回nil，否则返回错误信息
 func CreateHostgroup(ctx context.Context, name, remark, createByID string, hostids []string) error {
 	createsql := `INSERT INTO crocodile_hostgroup (id,name,remark,createByID,hostIDs,createTime,updateTime) VALUES(?,?,?,?,?,?,?)`
 	conn, err := db.GetConn(ctx)
@@ -44,6 +45,7 @@ func CreateHostgroup(ctx context.Context, name, remark, createByID string, hosti
 }
 
 // ChangeHostGroup change hostgroup
+// 根据主机分组ID更新主机分组信息，返回值为error类型，如果更新成功，返回nil，否则返回错误信息
 func ChangeHostGroup(ctx context.Context, hostids []string, id, remark string) error {
 	changesql := `UPDATE crocodile_hostgroup SET hostIDs=?,remark=?,updateTime=? WHERE id=?`
 	conn, err := db.GetConn(ctx)
@@ -69,6 +71,7 @@ func ChangeHostGroup(ctx context.Context, hostids []string, id, remark string) e
 }
 
 // DeleteHostGroup delete hostgroup
+// 根据主机分组ID删除主机分组，返回值为error类型，如果删除成功，返回nil，否则返回错误信息
 func DeleteHostGroup(ctx context.Context, id string) error {
 	sqldelete := `DELETE FROM crocodile_hostgroup WHERE id=?`
 	conn, err := db.GetConn(ctx)
@@ -89,6 +92,7 @@ func DeleteHostGroup(ctx context.Context, id string) error {
 }
 
 // getHostGroups return hostgroup by id or hostgroupname
+// 根据主机分组ID或主机分组名称查询主机分组信息，返回值为 []*define.HostGroup 类型，包含主机分组的所有信息
 func getHostGroups(ctx context.Context, id, hgname string, limit, offset int) ([]define.HostGroup, int, error) {
 	hgs := []define.HostGroup{}
 	getsql := `SELECT 
@@ -165,11 +169,13 @@ func getHostGroups(ctx context.Context, id, hgname string, limit, offset int) ([
 }
 
 // GetHostGroups return all hostgroup
+// 查询所有主机分组，返回值为 []*define.HostGroup 类型，包含所有主机分组的所有信息
 func GetHostGroups(ctx context.Context, limit, offset int) ([]define.HostGroup, int, error) {
 	return getHostGroups(ctx, "", "", limit, offset)
 }
 
 // GetHostGroupByID return hostgroup by id
+// 根据主机分组ID查询主机分组信息，返回值为 *define.HostGroup 类型，包含主机分组的所有信息
 func GetHostGroupByID(ctx context.Context, id string) (*define.HostGroup, error) {
 	hostgroups, _, err := getHostGroups(ctx, id, "", 0, 0)
 	if err != nil {
@@ -183,6 +189,7 @@ func GetHostGroupByID(ctx context.Context, id string) (*define.HostGroup, error)
 }
 
 // GetHostsByHGID return hostgroup's host details
+// 根据主机分组ID查询主机分组下的所有主机信息，返回值为 []*define.Host 类型，包含主机的所有信息
 func GetHostsByHGID(ctx context.Context, hgid string) ([]*define.Host, error) {
 	hostgroup, err := GetHostGroupByID(ctx, hgid)
 	if err != nil {
@@ -199,6 +206,7 @@ func GetHostsByHGID(ctx context.Context, hgid string) ([]*define.Host, error) {
 }
 
 // GetHostGroupByName return hostgroup by name
+// 根据主机分组名称查询主机分组信息，返回值为 *define.HostGroup 类型，包含主机分组的所有信息
 func GetHostGroupByName(ctx context.Context, hgname string) (*define.HostGroup, error) {
 	hostgroups, _, err := getHostGroups(ctx, "", hgname, 0, 0)
 	if err != nil {
@@ -212,6 +220,7 @@ func GetHostGroupByName(ctx context.Context, hgname string) (*define.HostGroup, 
 }
 
 // RandHostID return execute worker ip
+// 根据主机分组ID随机选择一个主机ID，返回值为string类型，包含主机ID
 func RandHostID(hg *define.HostGroup) (string, error) {
 	if len(hg.HostsID) == 0 {
 		return "", errors.New("Can not find worker host")

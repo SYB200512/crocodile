@@ -17,6 +17,7 @@ import (
 )
 
 // CreateTask create task
+// 创建一个任务，返回值为error类型，如果创建成功，返回nil，否则返回错误信息
 func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, taskData interface{}, run bool,
 	parentTaskIds []string, parentRunParallel bool, childTaskIds []string, childRunParallel bool,
 	cronExpr string, timeout int, alarmUserIds []string, routePolicy define.RoutePolicy, expectCode int,
@@ -56,6 +57,8 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 	defer stmt.Close()
 	createTime := time.Now().Unix()
 	taskdata, _ := json.Marshal(taskData)
+	// 执行插入操作，ExecContext: 执行SQL语句，返回影响的行数
+	// 如果执行失败，返回错误信息
 	_, err = stmt.ExecContext(ctx,
 		id,
 		name,
@@ -87,6 +90,7 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 }
 
 // ChangeTask change task
+// 更新一个任务，返回值为error类型，如果更新成功，返回nil，否则返回错误信息
 func ChangeTask(ctx context.Context, id string, run bool, tasktype define.TaskType, taskData interface{},
 	parentTaskIds []string, parentRunParallel bool, childTaskIds []string, childRunParallel bool,
 	cronExpr string, timeout int, alarmUserIds []string, routePolicy define.RoutePolicy, expectCode int,
@@ -122,7 +126,8 @@ func ChangeTask(ctx context.Context, id string, run bool, tasktype define.TaskTy
 	defer stmt.Close()
 	updateTime := time.Now().Unix()
 	taskdata, _ := json.Marshal(taskData)
-
+	// 执行更新操作，ExecContext: 执行SQL语句，返回影响的行数
+	// 如果执行失败，返回错误信息
 	_, err = stmt.ExecContext(ctx,
 		hostGroupID,
 		run,
@@ -150,6 +155,7 @@ func ChangeTask(ctx context.Context, id string, run bool, tasktype define.TaskTy
 }
 
 // DeleteTask delete task
+// 删除一个任务，返回值为error类型，如果删除成功，返回nil，否则返回错误信息
 func DeleteTask(ctx context.Context, id string) error {
 	deletesql := `DELETE FROM crocodile_task WHERE id=?`
 	conn, err := db.GetConn(ctx)
@@ -170,6 +176,8 @@ func DeleteTask(ctx context.Context, id string) error {
 }
 
 // TaskIsUse check a task is other task's parent task ids or child task
+// 检查一个任务是否被其他任务引用，返回值为int类型
+// 如果任务被其他任务引用，返回引用次数，否则返回0
 func TaskIsUse(ctx context.Context, taskid string) (int, error) {
 	querysql := `select count(*) from crocodile_task WHERE id!=? AND (parentTaskIds LIKE ? OR childTaskIds LIKE ?) `
 	conn, err := db.GetConn(ctx)
@@ -192,6 +200,8 @@ func TaskIsUse(ctx context.Context, taskid string) (int, error) {
 }
 
 // GetTasks get all tasks
+// 获取所有任务，返回值为[]define.GetTask类型
+// 如果没有任务，返回空切片
 func GetTasks(ctx context.Context, offset, limit int, name, presearchname, createby string) ([]define.GetTask, int, error) {
 	return getTasks(ctx, nil, name, offset, limit, true, presearchname, createby)
 }
@@ -211,6 +221,8 @@ func GetTaskByID(ctx context.Context, id string) (*define.GetTask, error) {
 }
 
 // GetTaskByName get task by id
+// 根据任务名称获取任务，返回值为*define.GetTask类型
+// 如果任务不存在，返回nil
 func GetTaskByName(ctx context.Context, name string) (*define.GetTask, error) {
 	tasks, _, err := getTasks(ctx, nil, name, 0, 0, true, "", "")
 	if err != nil {
@@ -225,6 +237,8 @@ func GetTaskByName(ctx context.Context, name string) (*define.GetTask, error) {
 }
 
 // getTasks get takls by id
+// 根据任务ID列表获取任务，返回值为[]define.GetTask类型
+// 如果没有任务，返回空切片
 func getTasks(ctx context.Context,
 	ids []string,
 	name string,

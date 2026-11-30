@@ -9,6 +9,7 @@ import (
 )
 
 // Version return current build message
+// 挂载子命令 version
 // 作用：返回crocodile当前版本信息
 func Version() *cobra.Command {
 	cmdClient := &cobra.Command{
@@ -24,6 +25,8 @@ func Version() *cobra.Command {
 }
 
 // GeneratePemKey generate cert pem and key
+// 挂载子命令 cert
+// 作用：生成证书和密钥对，输出到指定目录，默认当前目录
 func GeneratePemKey() *cobra.Command {
 	var outdir string
 	cmdClient := &cobra.Command{

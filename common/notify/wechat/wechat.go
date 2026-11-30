@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/labulaka521/crocodile/common/notify"
 	"io/ioutil"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/labulaka521/crocodile/common/notify"
 )
 
 var (
@@ -22,7 +23,7 @@ type err struct {
 	ErrMsg  string `json:"errmsg"`
 }
 
-//AccessToken 微信企业号请求Token
+// AccessToken 微信企业号请求Token
 type accessToken struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`
@@ -30,7 +31,7 @@ type accessToken struct {
 	ExpiresInTime time.Time
 }
 
-//Client 微信企业号应用配置信息
+// Client 微信企业号应用配置信息
 type client struct {
 	CropID      string
 	AgentID     int
@@ -38,7 +39,7 @@ type client struct {
 	Token       accessToken
 }
 
-//Result 发送消息返回结果
+// Result 发送消息返回结果
 type Result struct {
 	err
 	InvalidUser  string `json:"invaliduser"`
@@ -46,12 +47,12 @@ type Result struct {
 	InvalidTag   string `json:"invalidtag"`
 }
 
-//Content 文本消息内容
+// Content 文本消息内容
 type Content struct {
 	Content string `json:"content"`
 }
 
-//Message 消息主体参数
+// Message 消息主体参数
 type Message struct {
 	ToUser  string  `json:"touser"`
 	ToParty string  `json:"toparty"`
@@ -61,7 +62,8 @@ type Message struct {
 	Text    Content `json:"text"`
 }
 
-//NewWeChat init wechat notidy
+// NewWeChat init wechat notidy
+// 作用：初始化微信企业号应用配置信息，设置企业ID、应用ID和应用密钥
 func NewWeChat(cropID string, agentID int, agentSecret string) notify.Sender {
 	return &client{
 		CropID:      cropID,
@@ -71,6 +73,7 @@ func NewWeChat(cropID string, agentID int, agentSecret string) notify.Sender {
 }
 
 // Send format send msg to Message
+// 作用：将通知内容和标题格式化为微信企业号消息格式，发送到指定用户，调用底层发送信息函数
 func (c *client) Send(tos []string, title, content string) error {
 	msg := Message{
 		ToUser:  strings.Join(tos, "|"),
@@ -89,11 +92,12 @@ func (c *client) Send(tos []string, title, content string) error {
 
 }
 
-//Send 发送信息
+// Send 底层实现发送信息
 func (c *client) send(msg Message) error {
 	c.generateAccessToken()
 
 	url := "https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=" + c.Token.AccessToken
+	// 发送POST请求，请求体为JSON格式，返回响应体字节数组和错误信息，
 	resultByte, err := notify.JSONPost(http.MethodPost, url, msg, http.DefaultClient)
 	if err != nil {
 		err = errors.New("请求微信接口失败: " + err.Error())
@@ -119,7 +123,8 @@ func (c *client) send(msg Message) error {
 	return nil
 }
 
-//generateAccessToken 生成会话token
+// generateAccessToken 生成会话token
+// 作用：根据企业ID和应用密钥获取微信企业号请求Token，设置过期时间为1000秒，避免重复请求
 func (c *client) generateAccessToken() {
 	var err error
 	if c.Token.AccessToken == "" || c.Token.ExpiresInTime.Before(time.Now()) {
@@ -131,7 +136,7 @@ func (c *client) generateAccessToken() {
 	}
 }
 
-//从微信服务器获取token
+// 从微信服务器获取token
 func getAccessTokenFromWeixin(cropID, secret string) (TokenSession accessToken, err error) {
 	WxAccessTokenURL := "https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=" + cropID + "&corpsecret=" + secret
 

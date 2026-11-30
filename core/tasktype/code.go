@@ -19,6 +19,9 @@ import (
 var _ TaskRuner = DataCode{}
 
 // DataCode run code
+// DataCode结构体，包含任务代码的语言、语言描述和代码内容。
+// 它实现了 TaskRuner 接口，
+// 用于执行任务代码。
 type DataCode struct {
 	Lang     Lang   `json:"lang"`
 	LangDesc string `json:"langdesc" comment:"Lang"`
@@ -38,6 +41,7 @@ const (
 )
 
 // String return Lanf str
+// 返回任务代码的语言描述
 func (l Lang) String() string {
 	switch l {
 	case shell:
@@ -57,6 +61,8 @@ func (l Lang) String() string {
 	}
 }
 
+// getcmd 根据任务代码的语言创建对应的命令
+// 返回命令、临时文件路径和错误信息
 func getcmd(ctx context.Context, lang Lang, code string) (*exec.Cmd, string, error) {
 	switch lang {
 	case shell:
@@ -78,6 +84,7 @@ func getcmd(ctx context.Context, lang Lang, code string) (*exec.Cmd, string, err
 
 // Shell
 // run shell code
+// 执行shell代码，返回shell命令、临时文件路径和错误信息。
 func runshell(ctx context.Context, code string) (*exec.Cmd, string, error) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
@@ -137,6 +144,7 @@ func runpython3(ctx context.Context, code string) (*exec.Cmd, string, error) {
 
 // Javascript
 // run python code
+// 执行nodejs代码，返回nodejs命令、临时文件路径和错误信息。
 func runnodejs(ctx context.Context, code string) (*exec.Cmd, string, error) {
 	tmpfile, err := ioutil.TempFile("", "*.js")
 	if err != nil {
@@ -163,6 +171,7 @@ go `
 )
 
 // run golang code
+// 执行golang代码，返回golang命令、临时文件路径和错误信息。
 func rungolang(ctx context.Context, code string) (*exec.Cmd, string, error) {
 	// golang version must rather equal 1.11
 	// GO111MODULE ust be on
@@ -209,6 +218,7 @@ func rungolang(ctx context.Context, code string) (*exec.Cmd, string, error) {
 
 // Windows bat
 // run bat code
+// 执行windows bat代码，返回bat命令、临时文件路径和错误信息。
 func runwindowsbat(ctx context.Context, code string) (*exec.Cmd, string, error) {
 	tmpfile, err := ioutil.TempFile("", "*.bat")
 	if err != nil {
@@ -227,13 +237,14 @@ func runwindowsbat(ctx context.Context, code string) (*exec.Cmd, string, error) 
 }
 
 // Type return task run lang
-func (ds DataCode)Type() string {
+func (ds DataCode) Type() string {
 	return ds.Lang.String()
 }
 
 // Run implment TaskRuner
 // run shell command
 // return io.ReadCloser
+// 用于读取任务运行日志和取消任务执行。
 func (ds DataCode) Run(ctx context.Context) io.ReadCloser {
 	pr, pw := io.Pipe()
 	go func() {

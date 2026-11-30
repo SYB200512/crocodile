@@ -38,11 +38,14 @@ const (
 
 var (
 	// grpc conn pool
+	//声明变量cachegRPCConnM，用于缓存grpc连接池
 	cachegRPCConnM *cachegRPCConn
 	// stop sent hearbeat to server
+	//声明结构体通道 clentstophb，用于停止发送心跳
 	clentstophb chan struct{}
 )
 
+// 初始化grpc连接池
 func init() {
 	cachegRPCConnM = &cachegRPCConn{
 		conn: make(map[string]*grpc.ClientConn),
@@ -56,6 +59,8 @@ type cachegRPCConn struct {
 }
 
 // getgRPCClientConn return conn or nil
+// 作用：根据地址获取grpc连接池中的连接，如果连接不存在或状态不是就绪，关闭关闭连接
+// 返回值：grpc连接
 func (cg *cachegRPCConn) getgRPCClientConn(addr string) *grpc.ClientConn {
 	cg.Lock()
 	conn, exist := cg.conn[addr]
@@ -70,6 +75,10 @@ func (cg *cachegRPCConn) getgRPCClientConn(addr string) *grpc.ClientConn {
 	return nil
 }
 
+// addgRPCClientConn add conn to conn pool
+// 作用：将grpc连接添加到连接池中
+// 参数：addr，连接地址
+// 参数：conn，grpc连接
 func (cg *cachegRPCConn) addgRPCClientConn(addr string, conn *grpc.ClientConn) {
 	cg.Lock()
 	cg.conn[addr] = conn
@@ -77,6 +86,10 @@ func (cg *cachegRPCConn) addgRPCClientConn(addr string, conn *grpc.ClientConn) {
 }
 
 // getgRPCConn Get Grpc Client Conn
+// 作用：根据地址获取grpc连接池中的连接，如果连接不存在或状态不是就绪，关闭关闭连接
+// 参数：ctx，上下文
+// 参数：addr，连接地址
+// 返回值：grpc连接，错误
 func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 	conn := cachegRPCConnM.getgRPCClientConn(addr)
 	if conn != nil {
@@ -120,6 +133,9 @@ func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 }
 
 // NewgRPCServer new gRPC server
+// 作用：创建grpc服务器
+// 参数：mode，运行模式
+// 返回值：grpc服务器，错误
 func NewgRPCServer(mode define.RunMode) (*grpc.Server, error) {
 	serveroptions := []grpc.ServerOption{
 		grpc_middleware.WithUnaryServerChain(
@@ -153,11 +169,17 @@ func NewgRPCServer(mode define.RunMode) (*grpc.Server, error) {
 }
 
 // Auth check rpc request valid
+// 结构体Auth，用于认证rpc请求是否有效
 type Auth struct {
 	SecretToken string
 }
 
 // GetRequestMetadata implement PerRPCCredentials interface
+// 作用：根据上下文获取请求元数据，用于认证
+// 参数：ctx，上下文
+// 参数：uri，请求URI
+// 返回值：请求元数据，错误
+// 说明：如果认证失败，会返回错误
 func (a *Auth) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
 	return map[string]string{
 		"secret_token": a.SecretToken,
@@ -166,6 +188,8 @@ func (a *Auth) GetRequestMetadata(ctx context.Context, uri ...string) (map[strin
 
 // RequireTransportSecurity indicates whether the credentials requires
 // transport security.
+// 作用：判断是否需要传输安全
+// 返回值：是否需要传输安全
 func (a *Auth) RequireTransportSecurity() bool {
 	return config.CoreConf.Cert.Enable
 }
@@ -177,6 +201,10 @@ func (a *Auth) RequireTransportSecurity() bool {
 // - Weight
 // - roundRobin
 // get rpc conn
+// 作用：根据下一个worker host获取grpc连接
+// 参数：ctx，上下文
+// 参数：next，获取下一个worker host的函数
+// 返回值：grpc连接，错误
 func tryGetRCCConn(ctx context.Context, next Next) (*grpc.ClientConn, error) {
 	var (
 		err  error
@@ -203,6 +231,9 @@ func tryGetRCCConn(ctx context.Context, next Next) (*grpc.ClientConn, error) {
 }
 
 // RegistryClient registry client to server
+// 作用：将客户端注册到调度中心
+// 参数：version，客户端版本
+// 参数：port，客户端端口
 func RegistryClient(version string, port int) {
 	rand.Seed(time.Now().UnixNano())
 	var (
@@ -213,6 +244,7 @@ func RegistryClient(version string, port int) {
 
 	for {
 		// ctx, cancel = context.WithTimeout(context.Background(), defaultRPCTimeout)
+		//选取随机的调度中心地址
 		addrs := config.CoreConf.Client.ServerAddrs
 		if len(addrs) == 0 {
 			log.Error("server addrs is empty")
@@ -229,6 +261,8 @@ func RegistryClient(version string, port int) {
 			}
 		}
 
+		//建立连接+注册
+		//把本机信息（端口、主机名、版本、主机组、权重、备注）注册到调度中心。
 		conn, err := getgRPCConn(context.Background(), lastaddr)
 		if err != nil {
 			log.Error("getgRPCConn failed", zap.Error(err))
@@ -255,6 +289,9 @@ func RegistryClient(version string, port int) {
 		}
 
 		log.Info("host registry success", zap.String("server", lastaddr))
+
+		// 发送心跳
+		// 每隔默认心跳间隔发送一次心跳
 		timer := time.NewTimer(defaultHearbeatInterval)
 		cannotconn := 0
 		for {
@@ -350,6 +387,10 @@ func RegistryClient(version string, port int) {
 // }
 
 // DealRPCErr change rpc error to err code
+// 作用：将rpc错误转换为错误码
+// 参数：err，rpc错误
+// 返回值：错误码
+// 说明：如果错误码是已知的，会返回错误码；否则返回原始错误码
 func DealRPCErr(err error) error {
 	statusErr, ok := status.FromError(err)
 	if ok {
@@ -368,6 +409,9 @@ func DealRPCErr(err error) error {
 }
 
 // DoStopConn will cancel all running task and close grpc conn
+// 作用：根据运行模式关闭所有运行中的任务和grpc连接
+// 参数：mode，运行模式
+// 说明：根据运行模式，关闭所有运行中的任务和grpc连接
 func DoStopConn(mode define.RunMode) {
 	if mode == define.Server {
 		for id, t := range Cron2.ts {

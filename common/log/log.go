@@ -24,15 +24,16 @@ const (
 
 // 日志配置
 type logConfig struct {
-	LogPath    string
-	LogLevel   string
-	Compress   bool
-	MaxSize    int
-	MaxAge     int
-	MaxBackups int
-	Format     string
+	LogPath    string // 日志文件路径
+	LogLevel   string // 日志级别，debug/info/warn/error/panic/fatal
+	Compress   bool   // 是否压缩日志文件
+	MaxSize    int    // 日志文件最大大小，单位MB
+	MaxAge     int    // 日志文件最大年龄，单位天
+	MaxBackups int    // 日志文件最大备份数量
+	Format     string // 日志格式，text/json
 }
 
+// zapcore.Level 获取日志级别对应的zapcore.Level
 func getzapLevel(level string) zapcore.Level {
 	switch level {
 	case "debug":
@@ -52,6 +53,7 @@ func getzapLevel(level string) zapcore.Level {
 	}
 }
 
+// newLogWriter 创建日志写入器：日志写到文件或控制台
 func newLogWriter(logpath string, maxsize int, compress bool) io.Writer {
 	if logpath == "" || logpath == "-" {
 		return os.Stdout
@@ -63,7 +65,9 @@ func newLogWriter(logpath string, maxsize int, compress bool) io.Writer {
 	}
 }
 
+// newZapEncoder 创建日志编码器配置，将日志格式化为JSON或文本格式
 func newZapEncoder() zapcore.EncoderConfig {
+	// 日志编码器配置
 	encoderConfig := zapcore.EncoderConfig{
 		TimeKey:        "time",
 		LevelKey:       "level",
@@ -80,13 +84,16 @@ func newZapEncoder() zapcore.EncoderConfig {
 	}
 	return encoderConfig
 }
+
+// newLoggerCore 创建日志核心
 func newLoggerCore(log *logConfig) zapcore.Core {
 	hook := newLogWriter(log.LogPath, log.MaxSize, log.Compress)
 
 	encoderConfig := newZapEncoder()
-
+	// 日志级别
 	atomLevel := zap.NewAtomicLevelAt(getzapLevel(log.LogLevel))
 
+	// 日志编码器
 	var encoder zapcore.Encoder
 	if log.Format == FormatJSON {
 		encoder = zapcore.NewJSONEncoder(encoderConfig)
@@ -94,6 +101,7 @@ func newLoggerCore(log *logConfig) zapcore.Core {
 		encoder = zapcore.NewConsoleEncoder(encoderConfig)
 	}
 
+	// 日志核心
 	core := zapcore.NewCore(
 		encoder,
 		zapcore.NewMultiWriteSyncer(zapcore.AddSync(hook)),
@@ -102,11 +110,13 @@ func newLoggerCore(log *logConfig) zapcore.Core {
 	return core
 }
 
+// newLoggerOptions 创建日志选项，就是给zap添加一些“能力”，比如开启开发模式，堆栈跟踪，开发者模式
 func newLoggerOptions() []zap.Option {
-	// 开启开发模式，堆栈跟踪
+	//记录谁记录的日志，以及在第几行
 	caller := zap.AddCaller()
+	//跳过 1 层封装，指向真正的调用者
 	callerskip := zap.AddCallerSkip(1)
-	// 开发者
+	// 开发模式（DPanic 会 panic 等行为）
 	development := zap.Development()
 	options := []zap.Option{
 		caller,
@@ -121,6 +131,7 @@ type Option func(*logConfig)
 
 // Path set logpath
 // if is zero will print,or write file
+// 作用：设置日志文件路径，如果为空，日志将写入控制台
 func Path(logpath string) Option {
 	return func(logcfg *logConfig) {
 		logcfg.LogPath = logpath
@@ -128,6 +139,7 @@ func Path(logpath string) Option {
 }
 
 // Compress compress log
+// 作用：设置压缩日志文件
 func Compress(compress bool) Option {
 	return func(logcfg *logConfig) {
 		logcfg.Compress = compress
@@ -192,9 +204,12 @@ func InitLog(opts ...Option) error {
 	for _, opt := range opts {
 		opt(logcfg)
 	}
+	// 日志核心
 	core := newLoggerCore(logcfg)
 
+	// 日志选项
 	zapopts := newLoggerOptions()
+	// 日志记录器：日志核心 +日志选项 = 日志记录器
 	_logger = zap.New(core, zapopts...)
 	return nil
 }

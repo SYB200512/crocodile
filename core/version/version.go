@@ -39,6 +39,7 @@ type githubapi struct {
 }
 
 // CheckLatest check crocodile latest version from github
+// 检查github是否有新版本发布
 func CheckLatest() {
 	cron := "00 59 23 * * ? *" // 每天的 23点59分开始运行
 
@@ -68,6 +69,7 @@ func checkverson() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*50)
 	defer cancel()
+	// 发送GET请求获取最新版本信息
 	getreq, err := http.NewRequestWithContext(ctx, http.MethodGet, crocodileGithub, nil)
 	if err != nil {
 		log.Error("http.NewRequest failed", zap.Error(err))

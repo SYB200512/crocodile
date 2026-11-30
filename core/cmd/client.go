@@ -16,7 +16,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Client crocodile client
+// client函数：启动crocodile client服务，作用是监听client端口，等待server连接
 func Client() *cobra.Command {
 	var (
 		cfg string
@@ -24,6 +24,7 @@ func Client() *cobra.Command {
 	cmdClient := &cobra.Command{
 		Use:   "client",
 		Short: "Start Run crocodile client",
+		//初始化配置
 		Run: func(cmd *cobra.Command, args []string) {
 			if len(cfg) == 0 {
 				_ = cmd.Help()
@@ -31,16 +32,23 @@ func Client() *cobra.Command {
 			}
 			config.Init(cfg)
 			mylog.Init()
+			//初始化worker
 			schedule.InitWorker()
 		},
+		//
 		PostRunE: func(cmd *cobra.Command, args []string) error {
+			//获取监听器
 			lis, err := router.GetListen(define.Client)
 			if err != nil {
 				return err
 			}
+			//获取监听端口
 			_, port, _ := net.SplitHostPort(lis.Addr().String())
+			//将端口字符串转换为整数
 			intport, _ := strconv.Atoi(port)
+			//异步向server注册
 			go schedule.RegistryClient(version.Version, intport)
+			//启动HTTP服务
 			err = router.Run(define.Client, lis)
 			if err != nil {
 				log.Error("router.Run error", zap.Error(err))
@@ -48,6 +56,7 @@ func Client() *cobra.Command {
 			return nil
 		},
 	}
+	// 给 client 命令注册一个 -c/--conf 参数，参数值会写进变量 cfg。
 	cmdClient.Flags().StringVarP(&cfg, "conf", "c", "", "server config [toml]")
 	return cmdClient
 }

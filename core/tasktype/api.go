@@ -29,11 +29,13 @@ type DataAPI struct {
 // Test
 
 // Type return api
-func (da DataAPI)Type() string {
+func (da DataAPI) Type() string {
 	return "api"
 }
 
 // Run implment TaskRun interface
+// 执行api任务，返回api命令、临时文件路径和错误信息。
+// 这里的api任务是指通过http请求来执行的任务。
 func (da DataAPI) Run(ctx context.Context) io.ReadCloser {
 	pr, pw := io.Pipe()
 	go func() {

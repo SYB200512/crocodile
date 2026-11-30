@@ -11,6 +11,7 @@ import (
 )
 
 // Sender it send notify to user
+// 作用：定义通知接口，实现者需要实现Send方法，用于发送通知给用户
 type Sender interface {
 	Send(to []string, title string, content string) error
 }
@@ -23,7 +24,8 @@ type Sender interface {
 // telegram
 // server jiang
 
-//JSONPost Post req json data to url
+// JSONPost Post req json data to url
+// 作用：发送POST请求，请求体为JSON格式，返回响应体字节数组和错误信息
 func JSONPost(method, url string, data interface{}, client *http.Client) ([]byte, error) {
 	jsonBody, err := json.Marshal(data)
 	if err != nil {

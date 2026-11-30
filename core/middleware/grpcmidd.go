@@ -3,6 +3,9 @@ package middleware
 import (
 	"context"
 	"errors"
+	"runtime/debug"
+	"time"
+
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/core/config"
 	pb "github.com/labulaka521/crocodile/core/proto"
@@ -12,11 +15,10 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
-	"runtime/debug"
-	"time"
 )
 
 // LoggerInterceptor grpc middleware log
+// gRPC拦截器：记录所有grpc请求的详细信息，包括请求方法、请求路径、请求IP、请求体大小、响应状态码、响应体大小
 func LoggerInterceptor(ctx context.Context,
 	req interface{},
 	info *grpc.UnaryServerInfo,
@@ -43,6 +45,7 @@ func LoggerInterceptor(ctx context.Context,
 }
 
 // RecoveryInterceptor get rpc panic
+// gRPC拦截器：捕获所有grpc请求的panic异常，返回一个grpc错误
 func RecoveryInterceptor(ctx context.Context,
 	req interface{},
 	info *grpc.UnaryServerInfo,
@@ -58,6 +61,7 @@ func RecoveryInterceptor(ctx context.Context,
 }
 
 // CheckSecretInterceptor check token valid
+// gRPC拦截器：检查所有grpc请求的token是否有效，无效则返回一个grpc错误
 func CheckSecretInterceptor(ctx context.Context,
 	req interface{},
 	info *grpc.UnaryServerInfo,

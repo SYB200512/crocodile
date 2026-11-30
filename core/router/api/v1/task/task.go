@@ -295,6 +295,8 @@ func DeleteTask(c *gin.Context) {
 // @Router /api/v1/task [get]
 // @Security ApiKeyAuth
 func GetTasks(c *gin.Context) {
+	//获取任务列表
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -417,12 +419,14 @@ func RunTask(c *gin.Context) {
 		TaskID: runtask.ID,
 		TE:     schedule.RunEvent,
 	}
+	// 将事件数据序列化为JSON格式
 	res, err := json.Marshal(event)
 	if err != nil {
 		log.Error("json.Marshal failed", zap.Error(err))
 		resp.JSON(c, resp.ErrInternalServer, nil)
 		return
 	}
+	// 发布任务事件到Cron2队列
 	schedule.Cron2.PubTaskEvent(res)
 	resp.JSON(c, resp.Success, nil)
 }
@@ -456,6 +460,8 @@ func KillTask(c *gin.Context) {
 		resp.JSON(c, resp.ErrInternalServer, nil)
 		return
 	}
+	// 发布任务事件到Cron2队列
+	//为了达到killTask的效果，就发布一个KillEvent事件
 	schedule.Cron2.PubTaskEvent(res)
 	//schedule.Cron.KillTask(runtask.ID)
 	resp.JSON(c, resp.Success, nil)
@@ -539,6 +545,7 @@ func LogTask(c *gin.Context) {
 	if q.Limit == 0 {
 		q.Limit = define.DefaultLimit
 	}
+	//获取任务日志
 	logs, count, err := model.GetLog(ctx, name, status, q.Offset, q.Limit)
 	if err != nil {
 		log.Error("GetLog failed", zap.Error(err))
@@ -558,6 +565,8 @@ func LogTask(c *gin.Context) {
 // @Router /api/v1/task/log/tree [get]
 // @Security ApiKeyAuth
 func LogTreeData(c *gin.Context) {
+	//获取任务日志树数据
+
 	getid := define.GetID{}
 	err := c.BindQuery(&getid)
 	if err != nil {
@@ -590,6 +599,7 @@ func LogTreeData(c *gin.Context) {
 	resp.JSON(c, resp.Success, TaskTreeStatus)
 }
 
+// upgrade是升级为websocket连接的参数
 var upgrade = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
@@ -605,6 +615,8 @@ var (
 // RealRunTaskLog return real time log
 // GET /api/v1/task/log/websocket?id=manid&realid=ididididid&type=
 func RealRunTaskLog(c *gin.Context) {
+	//RealRunTaskLog返回任务实时日志，升级为websocket连接
+
 	conn, err := upgrade.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		log.Error("Upgrade failed", zap.Error(err))
@@ -687,6 +699,8 @@ func RealRunTaskLog(c *gin.Context) {
 // RealRunTaskStatus  Get Task Status
 // GET /api/v1/task/status/ws?id=manid
 func RealRunTaskStatus(c *gin.Context) {
+	//RealRunTaskStatus返回任务实时状态，升级为websocket连接
+
 	conn, err := upgrade.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		log.Error("Upgrade failed", zap.Error(err))
@@ -758,6 +772,8 @@ func RealRunTaskStatus(c *gin.Context) {
 // @Router /api/v1/task/cron [get]
 // @Security ApiKeyAuth
 func ParseCron(c *gin.Context) {
+	//解析cron表达式，来获取任务运行时间
+
 	type reqexpr struct {
 		CronExpr string `form:"expr" binding:"required"`
 	}
@@ -790,6 +806,8 @@ func ParseCron(c *gin.Context) {
 // @Router /api/v1/task/select [get]
 // @Security ApiKeyAuth
 func GetSelect(c *gin.Context) {
+	//这是给前端下拉选择框使用，返回任务名称和任务ID
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -811,6 +829,8 @@ func GetSelect(c *gin.Context) {
 // @Router /api/v1/task/clone [post]
 // @Security ApiKeyAuth
 func CloneTask(c *gin.Context) {
+	//克隆任务
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -902,6 +922,8 @@ Next:
 // @Router /api/v1/task/clone [delete]
 // @Security ApiKeyAuth
 func CleanTaskLog(c *gin.Context) {
+	//清理旧任务日志
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()

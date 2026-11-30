@@ -23,6 +23,8 @@ import (
 // @Router /api/v1/hostgroup [post]
 // @Security ApiKeyAuth
 func CreateHostGroup(c *gin.Context) {
+	//CreateHostGroup创建主机分组
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -66,6 +68,8 @@ func CreateHostGroup(c *gin.Context) {
 // @Router /api/v1/hostgroup [put]
 // @Security ApiKeyAuth
 func ChangeHostGroup(c *gin.Context) {
+	//ChangeHostGroup改变主机分组，包括主机分组名称、主机分组备注、主机分组下的主机ID
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -134,6 +138,8 @@ func ChangeHostGroup(c *gin.Context) {
 // @Router /api/v1/hostgroup [delete]
 // @Security ApiKeyAuth
 func DeleteHostGroup(c *gin.Context) {
+	//DeleteHostGroup删除主机分组
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -216,6 +222,7 @@ func DeleteHostGroup(c *gin.Context) {
 // @Router /api/v1/hostgroup [get]
 // @Security ApiKeyAuth
 func GetHostGroups(c *gin.Context) {
+	//GetHostGroups返回所有主机分组，包括主机分组名称、主机分组备注、主机分组下的主机ID
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -253,6 +260,8 @@ func GetHostGroups(c *gin.Context) {
 // @Router /api/v1/hostgroup [get]
 // @Security ApiKeyAuth
 func GetSelect(c *gin.Context) {
+	//这是给前端下拉选择框使用，返回主机分组名称和主机分组ID
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -275,6 +284,8 @@ func GetSelect(c *gin.Context) {
 // @Router /api/v1/hostgroup/hosts [get]
 // @Security ApiKeyAuth
 func GetHostsByIHGID(c *gin.Context) {
+	//GetHostsByIHGID根据主机分组ID返回主机分组下的所有主机
+
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()

@@ -1,5 +1,6 @@
 package resp
 
+//返回码对应的错误消息映射
 import "errors"
 
 var msgcode = map[int]string{
@@ -60,5 +61,6 @@ func GetMsg(code int) string {
 // GetMsgErr get error msg by code
 func GetMsgErr(code int) error {
 	msg := GetMsg(code)
+	//New方法创建一个新的错误实例
 	return errors.New(msg)
 }
