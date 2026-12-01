@@ -16,11 +16,11 @@ import (
 )
 
 var (
-	// Version build version
+	// 当前程序的版本号
 	Version string
-	// Commit git commit id
+	// 当前程序的git提交id
 	Commit string
-	// BuildDate build date
+	// 当前程序的构建日期
 	BuildDate string
 	// new version only notify once
 	lastnotifyversion string
@@ -30,6 +30,7 @@ const (
 	crocodileGithub = "https://api.github.com/repos/labulaka521/crocodile/releases/latest"
 )
 
+// githubapi结构体：接收github返回的数据
 type githubapi struct {
 	HTMLURL     string `json:"html_url"`
 	Name        string `json:"name"`
@@ -39,10 +40,11 @@ type githubapi struct {
 }
 
 // CheckLatest check crocodile latest version from github
-// 检查github是否有新版本发布
+// 定时检查github是否有新版本发布
 func CheckLatest() {
 	cron := "00 59 23 * * ? *" // 每天的 23点59分开始运行
 
+	// 解析cron表达式
 	expr := cronexpr.MustParse(cron)
 	var (
 		last time.Time
@@ -50,6 +52,7 @@ func CheckLatest() {
 	)
 	last = time.Now()
 	for {
+		//根据cron表达式计算下一个执行时间
 		next = expr.Next(last)
 		select {
 		case <-time.After(next.Sub(last)):
@@ -60,7 +63,9 @@ func CheckLatest() {
 
 }
 
+// 真正执行检查新版本的函数
 func checkverson() {
+	//创建一个http客户端，设置超时时间为30秒，用于发送http请求
 	client := &http.Client{
 		Timeout: time.Second * 30,
 		Transport: &http.Transport{
@@ -82,6 +87,7 @@ func checkverson() {
 
 	}
 
+	// 关闭HTTP响应体，释放资源
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		log.Error("Request StatusCode is not 200")

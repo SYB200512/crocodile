@@ -34,15 +34,18 @@ e = some(where (p.eft == allow))
 m = g(r.sub, p.sub) && keyMatch(r.obj, p.obj) && regexMatch(r.act, p.act)
 `
 	dbcfg := config.CoreConf.Server.DB
+	//根据modeltext创建casbin模型对象
 	m, err := model.NewModelFromString(modeltext)
 	if err != nil {
 		log.Panic("NewModelFromString Err", zap.Error(err))
 	}
+	//根据gormadapter创建数据库适配器对象
 	a, err := gormadapter.NewAdapter(dbcfg.Drivename, dbcfg.Dsn, true)
 	if err != nil {
 		log.Panic("NewAdapter Err", zap.Error(err))
 	}
 
+	//根据casbin模型对象和数据库适配器对象创建Enforcer权限管理器
 	enforcer, err = casbin.NewEnforcer(m, a)
 	if err != nil {
 		log.Fatal("InitRabc failed", zap.Error(err))

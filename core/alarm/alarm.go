@@ -39,7 +39,7 @@ var send sendNotify
 // errMsg
 // errTaskTypeStr
 // errTask name[id]
-// const:初始化报警模板
+// const:初始化报警模板：定义通知信息的格式
 const (
 	title     = "任务通知 {{ .TaskName }}[{{ .TaskID }}]"
 	alarmtmpl = `任务名称    : {{ .TaskName }}
@@ -63,6 +63,7 @@ func InitAlarm() {
 	notifycfg := config.CoreConf.Notify
 	if notifycfg.DingDing.Enable {
 		log.Debug("init dingding alarm")
+		//创建一个钉钉报警器，用于发送钉钉报警通知
 		send.dingding = dingding.NewDing(notifycfg.DingDing.WebHook,
 			dingding.Secrue(notifycfg.DingDing.SecureLevel),
 			notifycfg.DingDing.Secret)
@@ -111,9 +112,6 @@ func JudgeNotify(tasklog *define.Log) {
 		log.Error("get task failed", zap.String("taskid", tasklog.RunByTaskID), zap.Error(err))
 		return
 	}
-	// Check this task alarm
-	// if task alarmsttaus equal -2,it will alarm when task run finish
-	// whether alarm when task alarmstatus equal task run resp statsu
 
 	var status string
 	if tasklog.Status == -1 {
@@ -174,6 +172,7 @@ func sendalarm(notifyuids []string, taskname, taskid, starttime, endtime, status
 		err := fmt.Errorf("task %s[%s] not exist alarm users", taskname, taskid)
 		return err
 	}
+	//获取报警用户信息
 	alarmusers, _, err := model.GetUsers(context.Background(), notifyuids, 0, 0)
 	if err != nil {
 		log.Error("get alarm user info failed", zap.Error(err))
@@ -245,6 +244,7 @@ func sendalarm(notifyuids []string, taskname, taskid, starttime, endtime, status
 		return err
 	}
 
+	//
 	alarmcontent, err := template.New("content").Parse(alarmtmpl)
 	if err != nil {
 		log.Error("template new title failed", zap.Error(err))
