@@ -45,6 +45,7 @@ var (
 // InitWorker 初始化本机运行任务表。
 // 只在 client 模式启动时调用（见 core/cmd/client.go），server 进程用不到它。
 func InitWorker() {
+	//
 	runningtask = &runningcache{
 		running: make(map[string]context.CancelFunc),
 	}

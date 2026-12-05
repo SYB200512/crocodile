@@ -91,6 +91,7 @@ func (cg *cachegRPCConn) addgRPCClientConn(addr string, conn *grpc.ClientConn) {
 // 参数：addr，连接地址
 // 返回值：grpc连接，错误
 func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
+	// 从连接池中获取连接
 	conn := cachegRPCConnM.getgRPCClientConn(addr)
 	if conn != nil {
 		return conn, nil
@@ -100,6 +101,7 @@ func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 		err error
 	)
 
+	// 配置grpc连接选项
 	dialoptions := []grpc.DialOption{
 		grpc.WithPerRPCCredentials(
 			&Auth{SecretToken: config.CoreConf.SecretToken},
@@ -110,6 +112,7 @@ func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 		grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{MaxDelay: time.Second * 2}, MinConnectTimeout: time.Second * 2}),
 	}
 
+	//如果启用了TLS，配置grpc客户端使用TLS凭证，用于加密通信。就类似于HTTP的HTTPS证书
 	if config.CoreConf.Cert.Enable {
 		c, err = credentials.NewClientTLSFromFile(config.CoreConf.Cert.CertFile, cert.ServerName)
 		if err != nil {
@@ -121,9 +124,10 @@ func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 		dialoptions = append(dialoptions, grpc.WithInsecure())
 	}
 
+	//给grpc连接添加超时时间，防止连接超时
 	rpcctx, cancel := context.WithTimeout(context.Background(), defaultRPCTimeout)
 	defer cancel()
-	//
+	// grpc.DialContext：根据地址和选项连接grpc服务器，返回grpc连接
 	conn, err = grpc.DialContext(rpcctx, addr, dialoptions...)
 	if err != nil {
 		return nil, err
@@ -137,17 +141,23 @@ func getgRPCConn(ctx context.Context, addr string) (*grpc.ClientConn, error) {
 // 参数：mode，运行模式
 // 返回值：grpc服务器，错误
 func NewgRPCServer(mode define.RunMode) (*grpc.Server, error) {
+	//配置grpc服务器选项，类似于HTTP的中间件，这里是添加了recoveryInterceptor、loggerInterceptor、checkSecretInterceptor拦截器
 	serveroptions := []grpc.ServerOption{
 		grpc_middleware.WithUnaryServerChain(
+			//处理panic异常，返回一个grpc错误
 			middleware.RecoveryInterceptor,
+			//记录所有grpc请求相关日志，包括请求方法、请求路径、请求IP、请求体大小、响应状态码、响应体大小
 			middleware.LoggerInterceptor,
+			//检查所有grpc请求的token是否有效，无效则返回一个grpc错误
 			middleware.CheckSecretInterceptor,
 		),
+		//设置最大接收消息大小为16MB
 		grpc.MaxRecvMsgSize(16 * 1024 * 1024),
 		// grpc.KeepaliveParams(keepalive.ServerParameters{
 		// 	MaxConnectionIdle: 5 * time.Minute, // <--- This fixes it!
 		// }),
 	}
+	//如果启用了TLS，配置grpc服务器使用TLS凭证，用于加密通信。就类似于HTTP的HTTPS证书
 	if config.CoreConf.Cert.Enable {
 		c, err := credentials.NewServerTLSFromFile(config.CoreConf.Cert.CertFile, config.CoreConf.Cert.KeyFile)
 		if err != nil {
@@ -157,8 +167,11 @@ func NewgRPCServer(mode define.RunMode) (*grpc.Server, error) {
 		serveroptions = append(serveroptions, grpc.Creds(c))
 
 	}
+	//auth: 认证信息，用于认证rpc请求是否有效
 	auth := Auth{SecretToken: config.CoreConf.SecretToken}
+	//新建gRPC server
 	grpcserver := grpc.NewServer(serveroptions...)
+	//根据运行模式，注册不同的服务
 	switch mode {
 	case define.Server:
 		pb.RegisterHeartbeatServer(grpcserver, &HeartbeatService{Auth: auth})
@@ -235,11 +248,13 @@ func tryGetRCCConn(ctx context.Context, next Next) (*grpc.ClientConn, error) {
 // 参数：version，客户端版本
 // 参数：port，客户端端口
 func RegistryClient(version string, port int) {
+
+	// 随机数种子，用于随机选择调度中心地址
 	rand.Seed(time.Now().UnixNano())
 	var (
 		// cancel   context.CancelFunc
 		// ctx      context.Context
-		lastaddr string
+		lastaddr string // 上次连接的调度中心地址，用于避免重复连接
 	)
 
 	for {
@@ -251,18 +266,16 @@ func RegistryClient(version string, port int) {
 			// cancel()
 			return
 		}
-		// do not get last addr
+		// 遏机选择一个调度中心地址，避免重复连接上次连接的调度中心
 		for {
 			getaddr := addrs[rand.Int()%len(addrs)]
-			// do not get failed addr
+			// 避免重复连接上次连接的调度中心
 			if getaddr != lastaddr || len(addrs) == 1 {
 				lastaddr = getaddr
 				break
 			}
 		}
-
-		//建立连接+注册
-		//把本机信息（端口、主机名、版本、主机组、权重、备注）注册到调度中心。
+		//建立gRPC连接,
 		conn, err := getgRPCConn(context.Background(), lastaddr)
 		if err != nil {
 			log.Error("getgRPCConn failed", zap.Error(err))
@@ -270,7 +283,11 @@ func RegistryClient(version string, port int) {
 
 			continue
 		}
+
+		//创建gRPC客户端，
 		hbClient := pb.NewHeartbeatClient(conn)
+
+		//构造注册请求，包含本机信息（端口、主机名、版本、主机组、权重、备注）注册到调度中心
 		hostname, _ := os.Hostname()
 		regHost := pb.RegistryReq{
 			Port:      int32(port),
@@ -280,6 +297,8 @@ func RegistryClient(version string, port int) {
 			Weight:    int32(config.CoreConf.Client.Weight),
 			Remark:    config.CoreConf.Client.Remark,
 		}
+
+		// 注册客户端到调度中心
 		_, err = hbClient.RegistryHost(context.Background(), &regHost)
 		if err != nil {
 			log.Error("registry client failed", zap.Error(err))

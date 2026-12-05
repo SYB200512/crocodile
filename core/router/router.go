@@ -161,7 +161,9 @@ func NewHTTPRouter() *http.Server {
 }
 
 // GetListen get listen addr by server or client
-// 根据运行模式获取监听地址
+// 根据运行模式获取监听地址,返回一个net.Listener
+// 如果是server模式，返回一个TCP监听器，用于监听HTTP和gRPC请求
+// 如果是client模式，返回一个TCP连接，用于连接到server模式的监听器
 func GetListen(mode define.RunMode) (net.Listener, error) {
 	var (
 		addr string
@@ -180,6 +182,7 @@ func GetListen(mode define.RunMode) (net.Listener, error) {
 	default:
 		return nil, errors.New("Unsupport mode")
 	}
+
 	lis, err := net.Listen("tcp", addr)
 
 	return lis, err
@@ -201,6 +204,7 @@ func Run(mode define.RunMode, lis net.Listener) error {
 		return err
 	}
 
+	//创建cmux多路复用器，一定会配置gRPC路由，根据运行模式配置HTTP路由
 	m = cmux.New(lis)
 	if mode == define.Server {
 		httpServer = NewHTTPRouter()
@@ -208,7 +212,8 @@ func Run(mode define.RunMode, lis net.Listener) error {
 		go httpServer.Serve(httpL)
 		log.Info("start run http server", zap.String("addr", lis.Addr().String()))
 	}
-	////
+	// 配置gRPC路由
+	// 匹配所有gRPC请求，将它们路由到gRPC服务器
 	grpcL := m.Match(cmux.Any())
 	go gRPCServer.Serve(grpcL)
 	log.Info("start run grpc server", zap.String("addr", lis.Addr().String()))
@@ -230,6 +235,8 @@ func Run(mode define.RunMode, lis net.Listener) error {
 
 	//启动异步函数，用于关闭连接和优雅关闭服务器
 	go tryDisConn(gRPCServer, httpServer, mode)
+	//多路复用器的server方法，用于监听和处理请求，根据请求的协议和路径将它们路由到对应的处理函数，
+	//所以这里是启动监听器，等待请求到达，返回err或nil
 	return m.Serve()
 }
 

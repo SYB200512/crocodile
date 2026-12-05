@@ -560,7 +560,8 @@ var _Task_serviceDesc = grpc.ServiceDesc{
 // ==================== Heartbeat 服务（server 侧实现，client 调用）====================
 // HeartbeatClient 是 client(worker) 使用的客户端接口：
 // 启动时调用 RegistryHost 注册，之后定时调用 SendHb 上报心跳。
-//
+
+// 描述客户端可以调用的方法
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://godoc.org/google.golang.org/grpc#ClientConn.NewStream.
 type HeartbeatClient interface {
 	// registry host
@@ -569,6 +570,7 @@ type HeartbeatClient interface {
 	SendHb(ctx context.Context, in *HeartbeatReq, opts ...grpc.CallOption) (*Empty, error)
 }
 
+// 具体客户端结构体
 type heartbeatClient struct {
 	cc *grpc.ClientConn
 }
@@ -580,6 +582,7 @@ func NewHeartbeatClient(cc *grpc.ClientConn) HeartbeatClient {
 
 func (c *heartbeatClient) RegistryHost(ctx context.Context, in *RegistryReq, opts ...grpc.CallOption) (*Empty, error) {
 	out := new(Empty)
+	//gRPC框架提供的统一一元RPC调用方法，就是给服务端发送请求，等待服务端返回响应，
 	err := c.cc.Invoke(ctx, "/crocodile.task.Heartbeat/RegistryHost", in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -642,8 +645,13 @@ func _Heartbeat_RegistryHost_Handler(srv interface{}, ctx context.Context, dec f
 }
 
 // _Heartbeat_SendHb_Handler 是心跳一元 RPC 的入口，逻辑同 RegistryHost 的 Handler
+// src:注册到gRPC Server上的业务服务对象，HeartbeatServer的实现
+// dec:请求解码函数，用于将客户端发送的二进制数据反序列化为HeartbeatReq结构体
+// interceptor:拦截器，用于在请求处理前或处理后执行一些操作
 func _Heartbeat_SendHb_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	//创建请求对象结构体
 	in := new(HeartbeatReq)
+	//将请求数据反序列化为HeartbeatReq结构体
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -674,6 +682,8 @@ var _Heartbeat_serviceDesc = grpc.ServiceDesc{
 			Handler:    _Heartbeat_SendHb_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	// 没有流方法
+	Streams: []grpc.StreamDesc{},
+	// 元数据
 	Metadata: "core/proto/core.proto",
 }

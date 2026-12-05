@@ -31,7 +31,7 @@ import (
 )
 
 var (
-	// Cron2 schedule loop
+	// Cron2 schedule loop，任务管理器的全局变量
 	Cron2 *cacheSchedule2
 )
 
@@ -70,7 +70,7 @@ const (
 	taskrealtasklog string = "reallog"
 )
 
-// getdata:获取任务运行状态、任务响应、任务全部日志等数据
+// getdata:从缓存redis中获取任务运行状态、任务响应、任务全部日志等数据
 func (t *task2) getdata(taskruntype define.TaskRespType, realid string, setdata string) (interface{}, error) {
 	keyname := fmt.Sprintf("task:%s:%d:%s:%s", t.id, taskruntype, realid, setdata)
 
@@ -984,17 +984,19 @@ type cacheSchedule2 struct {
 // 初始化任务缓存，从数据库中获取已存在的任务
 // 返回值为error类型，如果初始化成功，返回nil，否则返回错误信息
 func Init2() error {
+	// 连接redis数据库，用于存储任务状态
 	client := redis.NewClient(&redis.Options{
 		Addr:     config.CoreConf.Server.Redis.Addr,
 		Password: config.CoreConf.Server.Redis.PassWord,
 	})
-
+	// 测试连接是否成功
 	err := client.Ping().Err()
 	if err != nil {
 		log.Error("connect redis failed", zap.String("addr", config.CoreConf.Server.Redis.Addr))
 		return err
 	}
 
+	//任务缓存管理器，用于存储任务状态
 	Cron2 = &cacheSchedule2{
 		ts:    make(map[string]*task2),
 		redis: client,
@@ -1003,6 +1005,7 @@ func Init2() error {
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
+	//model查询系统是否安装
 	isinstalll, err := model.QueryIsInstall(ctx)
 	if err != nil {
 		log.Error("model.QueryIsInstall failed", zap.Error(err))
@@ -1012,6 +1015,7 @@ func Init2() error {
 		log.Debug("Crocodile is Not Install")
 		return nil
 	}
+	//从数据库中获取已存在的任务
 	eps, _, err := model.GetTasks(ctx, 0, 0, "", "", "")
 	if err != nil {
 		log.Error("GetTasks failed", zap.Error(err))
@@ -1019,9 +1023,11 @@ func Init2() error {
 	}
 	log.Debug("start init task", zap.Int("task", len(eps)))
 	for _, t := range eps {
+		// 添加任务到任务缓存
 		Cron2.addtask(t.ID, t.Name, t.Cronexpr, GetRoutePolicy(t.HostGroupID, t.RoutePolicy), t.Run)
 	}
 
+	//异步接收事件，用于更新任务状态
 	go RecvEvent()
 	log.Info("init task success", zap.Int("Total", len(eps)))
 	return nil
