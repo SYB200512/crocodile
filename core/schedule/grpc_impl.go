@@ -132,7 +132,7 @@ func (ts *TaskService) RunTask(req *pb.TaskReq, stream pb.Task_RunTaskServer) er
 	runningtask.Add(req.GetTaskId(), taskcancel)
 	defer runningtask.Del(req.GetTaskId())
 
-	// 4. 执行器返回一个输出流（stdout/stderr 合并）
+	// 4. 启动任务，执行器返回一个输出流（stdout/stderr 合并）
 	out := r.Run(taskctx)
 	defer out.Close()
 
@@ -170,6 +170,7 @@ type HeartbeatService struct {
 	Auth Auth
 }
 
+// 真实的业务处理方法，提供给core.pb.go调用,即handler调用的
 // RegistryHost 处理 worker 的注册请求（client 启动或重连时调用）。
 // 主要步骤：
 //  1. 从 gRPC 连接里取真实对端 IP，不信任 client 自己上报的 IP，避免伪造；
@@ -186,6 +187,7 @@ func (hs *HeartbeatService) RegistryHost(ctx context.Context, req *pb.RegistryRe
 	if !ok {
 		return &pb.Empty{}, errors.New("Registry failed")
 	}
+	// 从 gRPC 连接里取真实对端 IP，不信任 client 自己上报的 IP，避免伪造；
 	ip, _, _ := net.SplitHostPort(p.Addr.String())
 	log.Debug("registryHost new worker", zap.Any("req", req))
 	req.Ip = ip
@@ -198,6 +200,7 @@ func (hs *HeartbeatService) RegistryHost(ctx context.Context, req *pb.RegistryRe
 		return &pb.Empty{}, err
 	}
 
+	// 2. 未完成初始化时拒绝注册，让 client 提示先完成安装
 	if !isinstall {
 		return &pb.Empty{}, resp.GetMsgErr(resp.NeedInstall)
 	}

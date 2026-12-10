@@ -68,6 +68,7 @@ func CreateTask(c *gin.Context) {
 	// task.CreateByUID = c.GetString("uid")
 	task.Run = true
 	id := utils.GetID()
+	// 创建任务, 执行插入操作,将任务数据插入到数据库中
 	err = model.CreateTask(ctx, id, task.Name, task.TaskType, task.TaskData, true, task.ParentTaskIds, task.ParentRunParallel,
 		task.ChildTaskIds, task.ChildRunParallel, task.Cronexpr, task.Timeout, task.AlarmUserIds, task.RoutePolicy,
 		task.ExpectCode, task.ExpectContent, task.AlarmStatus, c.GetString("uid"), task.HostGroupID, task.Remark,
@@ -87,10 +88,12 @@ func CreateTask(c *gin.Context) {
 		resp.JSON(c, resp.ErrInternalServer, nil)
 		return
 	}
+	//通过redis发布任务事件，通知任务调度器添加任务
 	schedule.Cron2.PubTaskEvent(res)
 	//log.Debug("start Add Schedule Cron", zap.String("taskid", id))
 	//schedule.Cron.Add(id, task.Name, task.Cronexpr,
 	//	schedule.GetRoutePolicy(task.HostGroupID, task.RoutePolicy))
+	// 任务创建成功，返回成功响应
 	resp.JSON(c, resp.Success, nil)
 }
 

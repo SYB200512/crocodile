@@ -40,6 +40,7 @@ func GetDataRun(t *pb.TaskReq) (TaskRuner, error) {
 		if err != nil {
 			return nil, err
 		}
+		// 任务代码的语言描述
 		code.LangDesc = code.Lang.String()
 		return code, err
 

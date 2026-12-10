@@ -162,8 +162,8 @@ func NewHTTPRouter() *http.Server {
 
 // GetListen get listen addr by server or client
 // 根据运行模式获取监听地址,返回一个net.Listener
-// 如果是server模式，返回一个TCP监听器，用于监听HTTP和gRPC请求
-// 如果是client模式，返回一个TCP连接，用于连接到server模式的监听器
+// 如果是server模式，返回一个TCP监听器，用于监听HTTP和gRPC请求，这里就是ip:port
+// 如果是client模式，返回一个TCP监听器，用于监听gRPC请求，这里addr就是端口号
 func GetListen(mode define.RunMode) (net.Listener, error) {
 	var (
 		addr string

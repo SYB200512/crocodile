@@ -48,7 +48,7 @@ func Client() *cobra.Command {
 			intport, _ := strconv.Atoi(port)
 			//异步向server注册
 			go schedule.RegistryClient(version.Version, intport)
-			//启动HTTP服务
+			//启动gRPC服务
 			err = router.Run(define.Client, lis)
 			if err != nil {
 				log.Error("router.Run error", zap.Error(err))

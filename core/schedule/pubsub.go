@@ -47,6 +47,7 @@ func RecvEvent() {
 	sub := Cron2.redis.Subscribe(pubsubChannel)
 	for msg := range sub.Channel() {
 		log.Debug("recv event", zap.String("data", msg.Payload))
+		// 异步处理事件
 		go dealEvent([]byte(msg.Payload))
 	}
 }

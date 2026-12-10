@@ -50,6 +50,7 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 		return fmt.Errorf("db.GetConn failed: %w", err)
 	}
 	defer conn.Close()
+	// 准备SQL语句，防止SQL注入
 	stmt, err := conn.PrepareContext(ctx, createsql)
 	if err != nil {
 		return fmt.Errorf("conn.PrepareContext failed: %w", err)
@@ -57,7 +58,8 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 	defer stmt.Close()
 	createTime := time.Now().Unix()
 	taskdata, _ := json.Marshal(taskData)
-	// 执行插入操作，ExecContext: 执行SQL语句，返回影响的行数
+
+	//ExecContext: 执行SQL语句，返回影响的行数
 	// 如果执行失败，返回错误信息
 	_, err = stmt.ExecContext(ctx,
 		id,

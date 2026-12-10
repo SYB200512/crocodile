@@ -996,16 +996,17 @@ func Init2() error {
 		return err
 	}
 
-	//任务缓存管理器，用于存储任务状态
+	//任务缓存管理器，用于存储任务状态，其实就是一个map，key为任务ID，value为任务结构体
 	Cron2 = &cacheSchedule2{
 		ts:    make(map[string]*task2),
 		redis: client,
 	}
 
+	// 设置查询超时时间
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
-	//model查询系统是否安装
+	//model查询系统是否安装，如果没有安装，直接返回
 	isinstalll, err := model.QueryIsInstall(ctx)
 	if err != nil {
 		log.Error("model.QueryIsInstall failed", zap.Error(err))
@@ -1040,6 +1041,7 @@ func Init2() error {
 func (s *cacheSchedule2) addtask(taskid, taskname string, cronExpr string, next Next, canrun bool) {
 	log.Debug("start add task", zap.String("taskid", taskid), zap.String("taskname", taskname))
 
+	// 如果任务已存在，关闭旧任务的上下文取消器，删除旧任务
 	oldtask, exist := s.gettask(taskid)
 	if exist {
 		close(oldtask.close)
@@ -1048,6 +1050,7 @@ func (s *cacheSchedule2) addtask(taskid, taskname string, cronExpr string, next 
 		}
 		delete(s.ts, taskname)
 	}
+	// 创建新任务
 	t := task2{
 		id:       taskid,
 		name:     taskname,
@@ -1060,6 +1063,7 @@ func (s *cacheSchedule2) addtask(taskid, taskname string, cronExpr string, next 
 	s.Lock()
 	s.ts[taskid] = &t
 	s.Unlock()
+	// 启动任务的运行
 	go s.runSchedule(taskid)
 }
 

@@ -23,9 +23,9 @@ var _ TaskRuner = DataCode{}
 // 它实现了 TaskRuner 接口，
 // 用于执行任务代码。
 type DataCode struct {
-	Lang     Lang   `json:"lang"`
-	LangDesc string `json:"langdesc" comment:"Lang"`
-	Code     string `json:"code" comment:"Code"`
+	Lang     Lang   `json:"lang"`                    // 任务代码的语言
+	LangDesc string `json:"langdesc" comment:"Lang"` // 任务代码的语言描述
+	Code     string `json:"code" comment:"Code"`     // 任务代码的内容
 }
 
 // Lang task type lang code

@@ -53,6 +53,7 @@ func init() {
 	clentstophb = make(chan struct{}, 1)
 }
 
+// gRPC连接池结构体
 type cachegRPCConn struct {
 	sync.RWMutex
 	conn map[string]*grpc.ClientConn
@@ -164,6 +165,7 @@ func NewgRPCServer(mode define.RunMode) (*grpc.Server, error) {
 			log.Error("credentials.NewServerTLSFromFile failed", zap.Error(err))
 			return nil, err
 		}
+		//添加TLS凭证到grpc服务器选项
 		serveroptions = append(serveroptions, grpc.Creds(c))
 
 	}

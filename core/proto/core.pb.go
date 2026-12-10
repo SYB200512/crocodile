@@ -469,6 +469,7 @@ func (c *taskClient) RunTask(ctx context.Context, in *TaskReq, opts ...grpc.Call
 		return nil, err
 	}
 	x := &taskRunTaskClient{stream}
+	// 发送请求
 	if err := x.ClientStream.SendMsg(in); err != nil {
 		return nil, err
 	}
@@ -634,13 +635,17 @@ func _Heartbeat_RegistryHost_Handler(srv interface{}, ctx context.Context, dec f
 	if interceptor == nil {
 		return srv.(HeartbeatServer).RegistryHost(ctx, in)
 	}
+
+	//创建一个UnaryServerInfo结构体，用于存储服务端信息和方法路径，用于拦截器调用
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
 		FullMethod: "/crocodile.task.Heartbeat/RegistryHost",
 	}
+	//把真正的业务方法包装成一个统一格式的函数，交给拦截器使用。
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(HeartbeatServer).RegistryHost(ctx, req.(*RegistryReq))
 	}
+	//调用拦截器，将请求数据in、服务端信息info、业务方法handler传递给拦截器
 	return interceptor(ctx, in, info, handler)
 }
 
@@ -669,6 +674,7 @@ func _Heartbeat_SendHb_Handler(srv interface{}, ctx context.Context, dec func(in
 }
 
 // _Heartbeat_serviceDesc 描述 Heartbeat 服务：两个一元方法，没有流
+// 相当于gRPC Server端的路由表，用于将客户端请求分发给对应的业务方法
 var _Heartbeat_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "crocodile.task.Heartbeat",
 	HandlerType: (*HeartbeatServer)(nil),

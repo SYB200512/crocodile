@@ -258,13 +258,13 @@ type ChangeTask struct {
 	Task
 }
 
-// IDName struct
+// IDName struct 任务ID和名称结构体，用于获取任务详情时使用
 type IDName struct {
 	GetID
 	GetName
 }
 
-// GetTask get task
+// GetTask 任务结构体，用于获取任务详情
 type GetTask struct {
 	//
 	TaskType          TaskType    `json:"task_type"`
@@ -298,13 +298,13 @@ type GetTask struct {
 type RoutePolicy uint8
 
 const (
-	// Random get host by random
+	// Random get host by random 从主机组中随机选择一个主机
 	Random RoutePolicy = iota + 1
-	// RoundRobin get host by order
+	// RoundRobin get host by order 从主机组中按顺序选择主机
 	RoundRobin
-	// Weight get host by host weight
+	// Weight get host by host weight 从主机组中按主机权重选择主机
 	Weight
-	// LeastTask get host by host LeastTask
+	// LeastTask get host by host LeastTask 从主机组中按任务数最少选择主机
 	LeastTask
 )
 
