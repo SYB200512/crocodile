@@ -83,12 +83,14 @@ var defaultRoutePolicy = random
 func random(hgid string) Next {
 	log.Debug("add Next func Random")
 	return func() *define.Host {
+		//获取在线主机列表，hgid表示主机组ID
 		hosts, err := getOnlineHosts(hgid)
 		if err != nil {
 			log.Error("get online host failed", zap.Error(err))
 			// log.Error("get host failed", zap.Error(err))
 			return nil
 		}
+		// 随机选择一个主机
 		return hosts[rand.Int()%len(hosts)]
 	}
 }
@@ -104,6 +106,7 @@ func roundRobin(hgid string) Next {
 			log.Error("get online host failed", zap.Error(err))
 			return nil
 		}
+		// 轮询选择一个主机
 		host := hosts[i%len(hosts)]
 		i++
 		return host

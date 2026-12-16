@@ -102,7 +102,7 @@ type TaskService struct {
 	Auth Auth
 }
 
-// RunTask 执行一个任务，并把执行输出通过 gRPC 流实时回传给 server。
+// RunTask方法属于TaskService的实现方法，用于执行一个任务，并把执行输出通过gRPC流实时回传给server。
 //
 // 处理流程：
 //  1. 按 TaskType 构造执行器（shell/python/http...），失败就把错误文本发回并结束；
@@ -138,6 +138,7 @@ func (ts *TaskService) RunTask(req *pb.TaskReq, stream pb.Task_RunTaskServer) er
 
 	var buf = make([]byte, 1024)
 	for {
+		// 读取执行器输出，每 1KB 一块,n 是读取到的字节数量,buf 是读取到的字节片
 		n, err := out.Read(buf)
 		if err != nil {
 			if err == io.EOF {
@@ -146,6 +147,7 @@ func (ts *TaskService) RunTask(req *pb.TaskReq, stream pb.Task_RunTaskServer) er
 			}
 			// 读取输出失败：发送一条带默认失败退出码的信息，然后结束
 			log.Error("Read failed From", zap.Error(err))
+			// 发送一条带默认失败退出码的信息，然后结束
 			err = stream.Send(&pb.TaskResp{Resp: []byte(err.Error() + fmt.Sprintf("%3d", tasktype.DefaultExitCode))})
 			if err != nil {
 				log.Error("Send failed", zap.Error(err))
@@ -153,8 +155,9 @@ func (ts *TaskService) RunTask(req *pb.TaskReq, stream pb.Task_RunTaskServer) er
 			return nil
 		}
 		if n > 0 {
-			// 5. 把这一块输出实时发给 server
+			// 将读取到的字符串转换为pb.TaskResp结构体
 			resp := pb.TaskResp{Resp: buf[:n]}
+			// 发送这一块输出给 server
 			err = stream.Send(&resp)
 			if err != nil {
 				log.Error("stream.Send failed", zap.Error(err))

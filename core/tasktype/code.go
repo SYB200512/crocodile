@@ -246,7 +246,10 @@ func (ds DataCode) Type() string {
 // return io.ReadCloser
 // 用于读取任务运行日志和取消任务执行。
 func (ds DataCode) Run(ctx context.Context) io.ReadCloser {
+	// 创建一个管道，用于读取任务运行日志
 	pr, pw := io.Pipe()
+	// 异步启动任务的运行,将任务运行日志写入管道中
+	//同时主goroutine会等待任务运行完成，将任务运行日志写入管道中
 	go func() {
 		var (
 			exitCode = DefaultExitCode
@@ -255,6 +258,7 @@ func (ds DataCode) Run(ctx context.Context) io.ReadCloser {
 			cmd      *exec.Cmd
 		)
 		defer pw.Close()
+		//任务运行完成后，删除临时文件
 		defer func() {
 			now := time.Now().Local().Format("2006-01-02 15:04:05: ")
 			pw.Write([]byte(fmt.Sprintf("%sTask Run Finished,Return Code:%5d", now, exitCode))) // write exitCode,total 5 byte
@@ -262,6 +266,7 @@ func (ds DataCode) Run(ctx context.Context) io.ReadCloser {
 				_ = os.Remove(codepath)
 			}
 		}()
+		//根据任务代码的语言，获取对应的命令,
 		cmd, codepath, err = getcmd(ctx, ds.Lang, ds.Code)
 		if err != nil {
 			pw.Write([]byte(err.Error()))
@@ -269,12 +274,14 @@ func (ds DataCode) Run(ctx context.Context) io.ReadCloser {
 		}
 		cmd.Stdout = pw
 		cmd.Stderr = pw
+		// 启动任务的运行
 		err = cmd.Start()
 		if err != nil {
 			pw.Write([]byte(err.Error()))
 			return
 		}
 
+		// 等待任务运行完成
 		err = cmd.Wait()
 		if err != nil {
 			// deal err
@@ -297,5 +304,6 @@ func (ds DataCode) Run(ctx context.Context) io.ReadCloser {
 		}
 
 	}()
+	// 返回读取任务运行日志的管道
 	return pr
 }

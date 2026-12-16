@@ -24,12 +24,14 @@ func CreateHostgroup(ctx context.Context, name, remark, createByID string, hosti
 		return fmt.Errorf("db.Db.GetConn failed: %w", err)
 	}
 	defer conn.Close()
+	//根据新建的db连接，调用PrepareContext方法，准备执行sql语句，返回值为stmt对象
 	stmt, err := conn.PrepareContext(ctx, createsql)
 	if err != nil {
 		return fmt.Errorf("conn.PrepareContext failed: %w", err)
 	}
 	defer stmt.Close()
 	createTime := time.Now().Unix()
+	// 执行sql语句，返回值为_, err，同时需要传递参数，参数为主机分组ID、名称、备注、创建人ID、主机ID列表、创建时间、更新时间
 	_, err = stmt.ExecContext(ctx,
 		utils.GetID(),
 		name,

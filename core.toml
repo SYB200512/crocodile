@@ -47,6 +47,14 @@ maxquerytime = "10s"
 [server.redis]
 addr = "127.0.0.1:6379"
 password = ""
+
+# 调度核心
+[schedule]
+# 时间轮触发通道容量（背压缓冲）
+wheelfirechansize = 1024
+# 内部执行池 worker 数量
+workernum = 100
+
 # 消息通知配置
 [notify]
 # 邮箱

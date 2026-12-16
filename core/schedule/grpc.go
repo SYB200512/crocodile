@@ -442,6 +442,7 @@ func DoStopConn(mode define.RunMode) {
 				t.ctxcancel()
 			}
 		}
+		Cron2.Shutdown()
 	}
 
 	if mode == define.Client {

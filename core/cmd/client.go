@@ -37,7 +37,7 @@ func Client() *cobra.Command {
 		},
 		//
 		PostRunE: func(cmd *cobra.Command, args []string) error {
-			//获取监听器
+			//获取监听器，客户端监听端口接收server命令
 			lis, err := router.GetListen(define.Client)
 			if err != nil {
 				return err
@@ -46,9 +46,9 @@ func Client() *cobra.Command {
 			_, port, _ := net.SplitHostPort(lis.Addr().String())
 			//将端口字符串转换为整数
 			intport, _ := strconv.Atoi(port)
-			//异步向server注册
+			//异步向server注册，注册客户端信息，
 			go schedule.RegistryClient(version.Version, intport)
-			//启动gRPC服务
+			//启动服务，根据运行模式启动gRPC服务或HTTP服务和gRPC服务同时启动
 			err = router.Run(define.Client, lis)
 			if err != nil {
 				log.Error("router.Run error", zap.Error(err))

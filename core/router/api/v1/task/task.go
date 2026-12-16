@@ -40,6 +40,7 @@ func CreateTask(c *gin.Context) {
 	//config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
 
+	// 解析请求体中的任务数据
 	task := define.CreateTask{}
 	err := c.ShouldBindJSON(&task)
 	if err != nil {
@@ -47,6 +48,7 @@ func CreateTask(c *gin.Context) {
 		resp.JSON(c, resp.ErrBadRequest, nil)
 		return
 	}
+	// 验证任务表达式是否正确‘
 	_, err = cronexpr.Parse(task.Cronexpr)
 	if err != nil {
 		log.Error("cronexpr.Parse failed", zap.Error(err))
@@ -54,7 +56,7 @@ func CreateTask(c *gin.Context) {
 		return
 	}
 
-	// TODO 检查任务数据
+	// 检查任务名称是否已存在
 	exist, err := model.Check(ctx, model.TBTask, model.Name, task.Name)
 	if err != nil {
 		log.Error("IsExist failed", zap.Error(err))
@@ -65,7 +67,7 @@ func CreateTask(c *gin.Context) {
 		resp.JSON(c, resp.ErrTaskExist, nil)
 		return
 	}
-	// task.CreateByUID = c.GetString("uid")
+	// task.CreateByUID = c.GetString("uid")：从请求头中获取当前登录用户的UID
 	task.Run = true
 	id := utils.GetID()
 	// 创建任务, 执行插入操作,将任务数据插入到数据库中
@@ -78,10 +80,13 @@ func CreateTask(c *gin.Context) {
 		resp.JSON(c, resp.ErrInternalServer, nil)
 		return
 	}
+
+	//构建任务事件，通知任务调度器添加任务
 	event := schedule.EventData{
 		TaskID: id,
 		TE:     schedule.AddEvent,
 	}
+	// 将任务事件序列化为JSON字符串
 	res, err := json.Marshal(event)
 	if err != nil {
 		log.Error("json.Marshal failed", zap.Error(err))
@@ -703,7 +708,7 @@ func RealRunTaskLog(c *gin.Context) {
 // GET /api/v1/task/status/ws?id=manid
 func RealRunTaskStatus(c *gin.Context) {
 	//RealRunTaskStatus返回任务实时状态，升级为websocket连接
-
+	//RealRunTaskStatus方法用于获取任务的实时状态，包括任务运行状态、任务响应、任务全部日志等
 	conn, err := upgrade.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		log.Error("Upgrade failed", zap.Error(err))

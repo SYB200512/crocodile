@@ -522,6 +522,7 @@ func RegisterTaskServer(s *grpc.Server, srv TaskServer) {
 // 再转调业务实现的 RunTask
 func _Task_RunTask_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(TaskReq)
+	//R
 	if err := stream.RecvMsg(m); err != nil {
 		return err
 	}

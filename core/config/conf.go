@@ -30,6 +30,7 @@ type coreConf struct {
 	Server      Server
 	Client      Client
 	Notify      Notify
+	Schedule    Schedule
 }
 
 // Log Config
@@ -69,6 +70,14 @@ type db struct {
 type redis struct {
 	Addr     string
 	PassWord string
+}
+
+// Schedule 调度核心配置
+type Schedule struct {
+	// WheelFireChanSize 时间轮触发通道容量（背压缓冲），<=0 取默认值
+	WheelFireChanSize int
+	// WorkerNum 内部执行池 worker 数量，<=0 取默认值
+	WorkerNum int
 }
 
 // Client crocodile client config

@@ -36,6 +36,7 @@ func GetDataRun(t *pb.TaskReq) (TaskRuner, error) {
 	switch define.TaskType(t.TaskType) {
 	case define.Code:
 		var code DataCode
+		//Unmarshal将任务数据从字节数组转换为DataCode结构体
 		err := json.Unmarshal(t.TaskData, &code)
 		if err != nil {
 			return nil, err

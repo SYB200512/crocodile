@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	maxWorkerTTL int64 = 20 // defaultHearbeatInterval = 15
+	maxWorkerTTL int64 = 20 // defaultHearbeatInterval = 15,maxWorkerTTL即worker的TTL时间，默认20秒，超过20秒未心跳，就认为worker已离线
 )
 
 // RegistryToUpdateHost refistry new host

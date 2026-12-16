@@ -23,6 +23,8 @@ import (
 	"github.com/labulaka521/crocodile/core/config"
 	"github.com/labulaka521/crocodile/core/model"
 	pb "github.com/labulaka521/crocodile/core/proto"
+	"github.com/labulaka521/crocodile/core/schedule/pool"
+	"github.com/labulaka521/crocodile/core/schedule/wheel"
 	"github.com/labulaka521/crocodile/core/tasktype"
 	"github.com/labulaka521/crocodile/core/utils/define"
 	"github.com/labulaka521/crocodile/core/utils/resp"
@@ -43,14 +45,15 @@ var (
 // task running status
 // redis key name:
 type task2 struct {
-	id        string             // taskid
-	name      string             // taskname
-	cronexpr  string             // cronexpr
-	cronsub   time.Duration      // cronexpt sub
-	close     chan struct{}      // stop schedule
-	ctxcancel context.CancelFunc // store cancelfunc could cancel all task by this cancel
-	next      Next               // it save a func Next by route policy
-	canrun    bool               // task status
+	id        string               // taskid
+	name      string               // taskname
+	cronexpr  string               // cronexpr
+	expr      *cronexpr.Expression // parsed cronexpr
+	cronsub   time.Duration        // cronexpt sub
+	ctxcancel context.CancelFunc   // store cancelfunc could cancel all task by this cancel
+	next      Next                 // it save a func Next by route policy
+	canrun    bool                 // task status
+	gen       uint64               // 时间轮版本号，用于使旧触发事件失效
 
 	sync.RWMutex               // lock
 	redis        *redis.Client // redis client
@@ -61,6 +64,13 @@ type task2 struct {
 	errCode     int                 // failed task return code
 	errMsg      string              // task run failed errmsg
 	errTasktype define.TaskRespType // failed task type
+}
+
+// currentGen 判断给定版本号是否为当前任务的版本，用于丢弃旧的触发事件。
+func (t *task2) currentGen(g uint64) bool {
+	t.RLock()
+	defer t.RUnlock()
+	return t.gen == g
 }
 
 const (
@@ -293,6 +303,7 @@ func (t *task2) cleantaskinfos() {
 	log.Debug("start clean old key data", zap.String("task", t.name))
 	taskinfos := "task:" + t.id
 	var res []string
+	// 获取任务的父子任务ID
 	err := t.redis.LRange(taskinfos, 0, 1).ScanSlice(&res)
 	if err != nil {
 		log.Error("t.redis.LRange failed:", zap.Error(err))
@@ -351,7 +362,7 @@ func (t *task2) addtaskinfo(taskruntype define.TaskRespType, realid string) erro
 		return fmt.Errorf("t.redis.SAdd failed: %w", err)
 	}
 
-	// 初始化任务状态
+	// 初始化任务状态，runtype.realid.taskstatus
 	err = t.setdata(taskruntype, realid, define.TsWait, taskstatus)
 	if err != nil {
 		return fmt.Errorf("t.setdata failed: %w", err)
@@ -595,8 +606,9 @@ func (t *task2) islock() (bool, error) {
 // 启动任务的运行
 // 返回值为error类型，如果启动成功，返回nil，否则返回错误信息
 func (t *task2) StartRun(trigger define.Trigger) {
-
+	//lockid：根据任务id生成运行锁的key
 	lockid := "task:runlock:" + t.id
+	//判断当前任务redis分布式锁是否有锁：即是否正在运行中
 	ok, err := t.islock()
 
 	if err != nil {
@@ -609,6 +621,7 @@ func (t *task2) StartRun(trigger define.Trigger) {
 	}
 	log.Info("start run task", zap.String("taskname", t.name))
 
+	// 生成随机字符串，用于获取锁
 	rand.Seed(time.Now().UnixNano())
 	randstr := strconv.FormatInt(time.Now().UnixNano()/int64(rand.Int()), 10)
 
@@ -625,15 +638,19 @@ func (t *task2) StartRun(trigger define.Trigger) {
 		return
 	}
 
+	//延迟释放锁，确保在任务运行完成后释放锁
 	defer t.releaselock(randstr)
 
+	//新建一个结构体类型的channel，用于在任务运行完成后关闭续约协程
 	stopexpire := make(chan struct{})
 
 	// 启动一个协程 定时给锁续期直到删除锁
 	go func() {
+		// 启动一个定时器，用于定时给锁续期
 		ticker := time.NewTicker(t.cronsub * 3 / 4)
 		for {
 			select {
+			// 如果收到stopexpire通道的信号代表任务运行完成，就关闭定时器并返回
 			case <-stopexpire:
 				log.Debug("stop expire lock", zap.String("lockid", lockid))
 				ticker.Stop()
@@ -648,7 +665,7 @@ func (t *task2) StartRun(trigger define.Trigger) {
 			}
 		}
 	}()
-	// 退出续约
+	// 退出续约，停止续期协程
 	defer func() {
 		close(stopexpire)
 	}()
@@ -657,7 +674,7 @@ func (t *task2) StartRun(trigger define.Trigger) {
 	// save control ctx
 	t.ctxcancel = cancel
 	defer cancel()
-	// 保存运行中的任务
+	// 登记为运行中的任务
 	runningtask := define.RunTask{
 		ID:        t.id,
 		Name:      t.name,
@@ -666,11 +683,13 @@ func (t *task2) StartRun(trigger define.Trigger) {
 		Trigger:   trigger,
 	}
 
+	// 保存到运行中的任务列表中
 	Cron2.saverunningtask(&runningtask)
 	defer func() {
 		Cron2.removerunningtask(&runningtask)
 	}()
 
+	// 从数据库中查询任务的信息
 	task, err := model.GetTaskByID(context.Background(), t.id)
 	switch err.(type) {
 	case nil:
@@ -690,7 +709,7 @@ Next:
 	// 任务返回数据 :taskresp set
 	t.once = sync.Once{}
 
-	// 初始化所有的任务
+	// 初始化整个任务树
 	pos := 1
 	for _, parenttaskid := range task.ParentTaskIds {
 		err = t.addtaskinfo(define.ParentTask, parenttaskid)
@@ -715,17 +734,19 @@ Next:
 		pos++
 	}
 
+	// 初始化错误任务的信息
 	t.errTaskID = ""
 	t.errTask = ""
 	t.errCode = 0
 	t.errMsg = ""
 	t.errTasktype = 0
 
-	// if exist a err task,will stop all task
+	// 创建一个带取消功能的错误任务组，用于在任务运行完成后取消所有子任务
 	g := errgroup.WithCancel(ctx)
 	g.GOMAXPROCS(1)
 	// parent tasks
 	g.Go(func(ctx context.Context) error {
+		//运行父任务，参数设置为父任务运行策略，父任务类型，父任务运行人，父任务ID，runMultiTasks方法可以并行运行多个父任务
 		return t.runMultiTasks(ctx, task.ParentRunParallel, define.ParentTask, task.ID, task.ParentTaskIds...)
 	})
 	// master task
@@ -734,13 +755,17 @@ Next:
 	})
 	// childs task
 	g.Go(func(ctx context.Context) error {
+		//运行子任务，参数设置为子任务运行策略，子任务类型，子任务运行人，子任务ID
 		return t.runMultiTasks(ctx, task.ChildRunParallel, define.ChildTask, task.ID, task.ChildTaskIds...)
 	})
+
+	// 等待所有子任务运行完成
 	err = g.Wait()
 	if err != nil {
 		log.Error("task run failed", zap.String("taskid", t.id), zap.Error(err))
 	}
 
+	// 保存任务的日志
 	err = t.savetasklog()
 	if err != nil {
 		log.Error("t.savetasklog failed", zap.Error(err))
@@ -757,7 +782,10 @@ func (t *task2) runMultiTasks(ctx context.Context, RunParallel bool,
 	if len(taskids) == 0 {
 		return nil
 	}
+	//声明最大并发数
 	var maxproc int
+
+	//如果并行运行，最大并发数为任务数量
 	if RunParallel {
 		maxproc = len(taskids)
 	} else {
@@ -776,7 +804,7 @@ func (t *task2) runMultiTasks(ctx context.Context, RunParallel bool,
 }
 
 // runTask start run task,log will store
-// 启动任务的运行
+// 启动任务的运行,该方法属于客户端的方法，通过RPC调用TaskService的RunTask方法，启动任务的运行
 // 返回值为error类型，如果启动成功，返回nil，否则返回错误信息
 func (t *task2) runTask(ctx context.Context, /*real run task id*/
 	id string, taskruntype define.TaskRespType) error {
@@ -809,10 +837,12 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 	// set task is running
 	t.setdata(taskruntype, id, define.TsRun, taskstatus)
 
+	//先设置query context，超时时间为10秒
 	queryctx, querycancel := context.WithTimeout(ctx,
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer querycancel()
 
+	//从数据库中获取任务信息:具体执行什么任务
 	taskdata, err = model.GetTaskByID(queryctx, id)
 	if err != nil {
 		log.Error("model.GetTaskByID failed", zap.String("taskid", id),
@@ -821,8 +851,7 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 			taskruntype.String(), id, err)
 		goto Check
 	}
-	// 如果异步执行那么任务的状态，控制并发等问题就需要重新设计
-	// 双向故障转移，如果Worker节点挂掉，则重新
+	//从缓存中获取任务信息:任务该如何运行
 	realtask, ok = Cron2.gettask(id)
 	if !ok {
 		log.Error("can not get task", zap.String("taskid", id))
@@ -831,6 +860,7 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 		goto Check
 	}
 
+	//尝试获取RPC连接
 	conn, err = tryGetRCCConn(ctx, realtask.next)
 	if err != nil {
 		log.Error("tryGetRpcConn failed", zap.String("hostgroup", taskdata.HostGroup), zap.Error(err))
@@ -840,7 +870,9 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 	}
 	// defer conn.Close()
 
+	//把任务准备运行在哪个Worker上记录在日志中
 	t.writelogt(taskruntype, id, "start run task %s[%s] on host %s", taskdata.Name, taskdata.ID, conn.Target())
+	//将任务内容转换为JSON格式
 	tdata, err = json.Marshal(taskdata.TaskData)
 	if err != nil {
 		log.Error("json.Marshal", zap.Error(err))
@@ -863,9 +895,10 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 	}
 	defer ctxcancel()
 
-	// defer ctxcancel()
+	//创建gRPC客户端
 	taskclient = pb.NewTaskClient(conn)
 
+	//调用gRPC客户端的RunTask方法，运行任务
 	taskrespstream, err = taskclient.RunTask(taskctx, taskreq)
 	if err != nil {
 		log.Error("Run task failed", zap.Error(err))
@@ -874,10 +907,11 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 	}
 
 	t.writelogt(taskruntype, id, "task %s[%s]  output----------------", taskdata.Name, id)
+	//循环接收Worker返回的任务结果
 	for {
-		// Recv return err is nil or io.EOF
-		// the last lastrecv must be return code 3 byte
+		// 接收Worker返回的任务结果
 		pbtaskresp, err = taskrespstream.Recv()
+		//如果接收失败，判断是否是EOF错误
 		if err != nil {
 			if err == io.EOF {
 				err = nil
@@ -891,6 +925,7 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 				// worker host is down,so we need run this fail task again
 				log.Error("worker host is down, run task again", zap.String("taskid", id))
 				t.writelogt(taskruntype, id, "worker host %s is down,so run task %s again", conn.Target(), taskdata.Name)
+				//如果是resp.ErrRPCUnavailable类型错误，重新运行任务
 				return t.runTask(ctx, id, taskruntype)
 			}
 			t.writelogt(taskruntype, id, "Task %s[%s] Run Fail: %v", taskdata.Name, id, err.Error())
@@ -899,28 +934,33 @@ func (t *task2) runTask(ctx context.Context, /*real run task id*/
 			// err = resp.GetMsgErr(taskrespcode)
 			goto Check
 		}
+		//每收到一段数据，就记录在日志中并拼接起来，形成完整的输出结果
 		t.writelog(taskruntype, id, pbtaskresp.GetResp())
 		output = append(output, pbtaskresp.GetResp()...)
 	}
 Check:
 
-	// 存储任务结果
+	// 构建任务响应结果
 	tmptaskresp := define.TaskResp{
 		TaskID:   id,
 		Task:     realtask.name,
 		Code:     taskrespcode,
 		TaskType: taskruntype,
 	}
+	//如果连接成功，记录运行主机
 	if conn != nil {
 		// if conn worker failed,can not get worker host
 		tmptaskresp.RunHost = conn.Target()
 	}
+	//设置任务执行结果
 	t.setdata(taskruntype, id, tmptaskresp, taskresp)
 	// 处理错误需要加锁
 	// 如果有一个任务失败就取消其他的任务
 
 	t.Lock()
 	defer t.Unlock()
+	//任务失败，且不是第一个失败的任务，就取消其他的任务
+	//如果第一个失败的任务，就记录错误信息，
 	if err != nil && t.errTaskID != "" {
 		select {
 		case <-ctx.Done():
@@ -936,7 +976,7 @@ Check:
 	// because the first err task always alarm,so other task do not alarm
 	// and the first err task's errmsg will save tasking
 
-	// check task resp code and resp content
+	// check task resp code and resp content//判断任务响应码和内容是否符合预期
 	judgeres := func() error {
 		if err != nil {
 			return err
@@ -951,6 +991,7 @@ Check:
 		}
 		return nil
 	}
+	//alarmerr是判断任务响应码和内容是否符合预期的结果，如果符合预期，返回nil，否则返回错误信息
 	alarmerr = judgeres()
 
 	if alarmerr != nil {
@@ -976,8 +1017,16 @@ Check:
 // cacheSchedule2 save task status
 type cacheSchedule2 struct {
 	sync.RWMutex
-	redis *redis.Client
-	ts    map[string]*task2
+	redis   *redis.Client
+	ts      map[string]*task2
+	tw      *wheel.Wheel
+	pool    *pool.Pool
+	stopCh  chan struct{}
+	stopOnce sync.Once
+	wg      sync.WaitGroup
+
+	// runFunc 执行触发事件的函数，默认调用 task.StartRun；测试可注入。
+	runFunc func(t *task2, trigger define.Trigger)
 }
 
 // Init2 start run already exists task from db
@@ -998,9 +1047,24 @@ func Init2() error {
 
 	//任务缓存管理器，用于存储任务状态，其实就是一个map，key为任务ID，value为任务结构体
 	Cron2 = &cacheSchedule2{
-		ts:    make(map[string]*task2),
-		redis: client,
+		ts:      make(map[string]*task2),
+		redis:   client,
+		tw:      wheel.New(scheduleFireChanSize()),
+		pool:    pool.New(scheduleWorkerNum(), scheduleFireChanSize()),
+		stopCh:  make(chan struct{}),
+		runFunc: func(t *task2, trigger define.Trigger) { t.StartRun(trigger) },
 	}
+	Cron2.pool.SetPanicHandler(func(r interface{}) {
+		log.Error("schedule pool worker panic", zap.Any("panic", r))
+	})
+	Cron2.tw.SetClockJumpHandler(func(steps int64) {
+		log.Warn("schedule clock jump forward", zap.Int64("steps", steps))
+	})
+	// 启动内部执行池、时间轮和触发事件消费协程
+	Cron2.pool.Start()
+	Cron2.tw.Start()
+	Cron2.wg.Add(1)
+	go Cron2.consumeFire()
 
 	// 设置查询超时时间
 	ctx, cancel := context.WithTimeout(context.Background(),
@@ -1041,30 +1105,45 @@ func Init2() error {
 func (s *cacheSchedule2) addtask(taskid, taskname string, cronExpr string, next Next, canrun bool) {
 	log.Debug("start add task", zap.String("taskid", taskid), zap.String("taskname", taskname))
 
-	// 如果任务已存在，关闭旧任务的上下文取消器，删除旧任务
-	oldtask, exist := s.gettask(taskid)
-	if exist {
-		close(oldtask.close)
+	expr, err := cronexpr.Parse(cronExpr)
+	if err != nil {
+		log.Error("cronexpr parse failed", zap.String("taskid", taskid), zap.Error(err))
+		return
+	}
+
+	// 如果任务已存在，从时间轮移除并取消旧任务（旧触发事件因 gen 变化而失效）
+	if oldtask, exist := s.gettask(taskid); exist {
+		if s.tw != nil {
+			s.tw.Remove(taskid)
+		}
 		if oldtask.ctxcancel != nil {
 			oldtask.ctxcancel()
 		}
-		delete(s.ts, taskname)
 	}
-	// 创建新任务
-	t := task2{
+
+	t := &task2{
 		id:       taskid,
 		name:     taskname,
 		cronexpr: cronExpr,
-		close:    make(chan struct{}),
+		expr:     expr,
 		next:     next,
 		canrun:   canrun,
 		redis:    s.redis,
 	}
+
+	// 计算锁续约时间（与原 runSchedule 一致）
+	last := time.Now()
+	t.cronsub = expr.Next(last).Sub(last) / 4
+	if t.cronsub > 30*time.Second {
+		t.cronsub = 30 * time.Second
+	}
+
 	s.Lock()
-	s.ts[taskid] = &t
+	s.ts[taskid] = t
 	s.Unlock()
-	// 启动任务的运行
-	go s.runSchedule(taskid)
+
+	// 计算下一次触发时间并加入时间轮
+	s.schedule(t)
 }
 
 // Del schedule task
@@ -1076,19 +1155,18 @@ func (s *cacheSchedule2) deletetask(taskid string) {
 	log.Info("start delete task", zap.String("taskid", taskid))
 
 	task, exist := s.gettask(taskid)
-
-	if exist {
-		log.Debug("start clean ", zap.String("id", taskid))
-		s.Lock()
-		delete(s.ts, taskid)
-		s.Unlock()
-		if task.ctxcancel != nil {
-			task.ctxcancel()
-		}
-		defer func() {
-			recover()
-		}()
-		close(task.close)
+	if !exist {
+		return
+	}
+	log.Debug("start clean ", zap.String("id", taskid))
+	s.Lock()
+	delete(s.ts, taskid)
+	s.Unlock()
+	if s.tw != nil {
+		s.tw.Remove(taskid)
+	}
+	if task.ctxcancel != nil {
+		task.ctxcancel()
 	}
 }
 
@@ -1107,48 +1185,109 @@ func (s *cacheSchedule2) killtask(taskid string) {
 	}
 }
 
-// 运行schedule任务
-func (s *cacheSchedule2) runSchedule(taskid string) {
-	task, exist := s.gettask(taskid)
-	if !exist {
-		log.Error("task is not exist in ts", zap.String("taskid", taskid))
+// schedule 计算任务下一次 cron 触发时间并加入时间轮，同时更新任务的版本号。
+func (s *cacheSchedule2) schedule(t *task2) {
+	if t.expr == nil || s.tw == nil {
 		return
 	}
-	log.Info("start run cronexpr", zap.Any("task", task.name), zap.String("id", taskid))
+	next := t.expr.Next(time.Now())
+	g := s.tw.Add(t.id, next)
+	t.Lock()
+	t.gen = g
+	t.Unlock()
+}
 
-	expr, err := cronexpr.Parse(task.cronexpr)
-	if err != nil {
-		log.Error("cronexpr parse failed", zap.Error(err))
-		return
-	}
-
-	var (
-		last time.Time
-		next time.Time
-	)
-	last = time.Now()
-
-	// 计算出锁的续约时间
-	task.cronsub = expr.Next(last).Sub(last) / 4
-	if task.cronsub > time.Second*30 {
-		task.cronsub = time.Second * 30
-	}
-
+// consumeFire 消费时间轮触发事件：重排下一次调度并提交内部执行池。
+func (s *cacheSchedule2) consumeFire() {
+	defer s.wg.Done()
 	for {
-		next = expr.Next(last)
 		select {
-		case <-task.close:
-			log.Info("close task Schedule", zap.String("taskid", taskid), zap.Any("name", task.name))
+		case ev := <-s.tw.Fire():
+			s.handleFire(ev)
+		case <-s.stopCh:
+			// 排空已产生的事件后退出
+			s.drainFireEvents()
 			return
-		case <-time.After(next.Sub(last)):
-			last = next
-			if !task.canrun {
-				log.Warn("task is stop run by auto schedule", zap.String("taskname", task.name), zap.String("taskid", task.id))
-				continue
-			}
-			go task.StartRun(define.Auto)
 		}
 	}
+}
+
+// drainFireEvents 排空 Fire Channel 中已产生但尚未处理的事件。
+func (s *cacheSchedule2) drainFireEvents() {
+	for {
+		select {
+		case ev := <-s.tw.Fire():
+			s.handleFire(ev)
+		default:
+			return
+		}
+	}
+}
+
+// handleFire 处理到期事件：校验版本 → 先重排下一次触发 → 再阻塞提交本次执行。
+func (s *cacheSchedule2) handleFire(ev wheel.FireEvent) {
+	t, exist := s.gettask(ev.ID)
+	if !exist {
+		log.Debug("fire task not exist, maybe deleted", zap.String("taskid", ev.ID))
+		return
+	}
+	// 校验 Generation，旧版本事件失效
+	if !t.currentGen(ev.Gen) {
+		log.Debug("stale fire event, ignore", zap.String("taskid", ev.ID), zap.Uint64("gen", ev.Gen))
+		return
+	}
+	// 先安排下一次 cron 触发，避免队列积压导致下一次 cron 时间计算延迟
+	s.schedule(t)
+
+	if !t.canrun {
+		log.Warn("task is stop run by auto schedule", zap.String("taskname", t.name), zap.String("taskid", t.id))
+		return
+	}
+	if s.pool == nil {
+		log.Error("schedule pool is nil", zap.String("taskid", ev.ID))
+		return
+	}
+	// 阻塞提交，保证本次到期任务不因队列满而静默丢失
+	s.pool.Submit(func() {
+		if s.runFunc != nil {
+			s.runFunc(t, define.Auto)
+		} else {
+			t.StartRun(define.Auto)
+		}
+	})
+}
+
+// Shutdown 停止调度核心：先停止时间轮产生新事件，再排空 Fire Channel，
+// 最后停止 Worker Pool 并排空已接收任务。可重复调用（幂等）。
+func (s *cacheSchedule2) Shutdown() {
+	s.stopOnce.Do(func() {
+		if s.tw != nil {
+			s.tw.Stop()
+		}
+		if s.stopCh != nil {
+			close(s.stopCh)
+		}
+		s.wg.Wait()
+		if s.pool != nil {
+			s.pool.Stop()
+		}
+	})
+}
+
+// scheduleFireChanSize 返回时间轮触发通道容量，未配置时取默认值。
+func scheduleFireChanSize() int {
+	if config.CoreConf.Schedule.WheelFireChanSize <= 0 {
+		return 1024
+	}
+	return config.CoreConf.Schedule.WheelFireChanSize
+}
+
+// scheduleWorkerNum 返回内部执行池 worker 数量，未配置时取默认值。
+func scheduleWorkerNum() int {
+	if config.CoreConf.Schedule.WorkerNum <= 0 {
+		return 100
+	}
+	return config.CoreConf.Schedule.WorkerNum
 }
 
 // GetRunningTask return running task
