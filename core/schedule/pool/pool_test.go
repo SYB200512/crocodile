@@ -233,3 +233,55 @@ func TestPoolConcurrentSubmitStop(t *testing.T) {
 
 	wg.Wait()
 }
+
+// Stop 后拒绝新任务，且已接收任务全部执行完毕（无丢失）。
+func TestPoolNoLostTaskOnStop(t *testing.T) {
+	p := New(2, 100)
+	p.Start()
+
+	var executed int64
+	const n = 1000
+	for i := 0; i < n; i++ {
+		if !p.Submit(func() { atomic.AddInt64(&executed, 1) }) {
+			t.Fatalf("submit before stop should succeed")
+		}
+	}
+	p.Stop()
+	if executed != n {
+		t.Fatalf("lost tasks: executed=%d, want %d", executed, n)
+	}
+	if p.Submit(func() {}) {
+		t.Fatalf("submit after stop should return false")
+	}
+}
+
+// 高并发 Submit 与 Stop：所有返回 true 的提交都必须被执行，不得丢失。
+func TestPoolConcurrentSubmitStopStress(t *testing.T) {
+	p := New(4, 64)
+	p.Start()
+
+	var submitted, executed int64
+	var subWG sync.WaitGroup
+	const goroutines = 8
+	const perG = 1000
+	for g := 0; g < goroutines; g++ {
+		subWG.Add(1)
+		go func() {
+			defer subWG.Done()
+			for i := 0; i < perG; i++ {
+				if p.Submit(func() { atomic.AddInt64(&executed, 1) }) {
+					atomic.AddInt64(&submitted, 1)
+				}
+			}
+		}()
+	}
+
+	// 让提交与 Stop 并发进行，制造竞态窗口
+	time.Sleep(time.Millisecond)
+	p.Stop()
+	subWG.Wait()
+
+	if submitted != executed {
+		t.Fatalf("lost tasks: submitted=%d executed=%d", submitted, executed)
+	}
+}
