@@ -78,6 +78,14 @@ type Schedule struct {
 	WheelFireChanSize int
 	// WorkerNum 内部执行池 worker 数量，<=0 取默认值
 	WorkerNum int
+	// NodeID 当前 Master 节点 ID，非空时启用任务分片；为空表示单节点/不分片模式
+	NodeID string
+	// Nodes 静态 Master 节点列表，所有 Master 必须完全一致
+	Nodes []string
+	// ShardCount 逻辑分片数量，0 取默认 256，负数报错（生产环境应固定）
+	ShardCount int
+	// NodeVirtuals 每个 Master 在一致性哈希环上的虚拟节点数量，0 取默认 1000，负数报错
+	NodeVirtuals int
 }
 
 // Client crocodile client config

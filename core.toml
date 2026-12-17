@@ -54,6 +54,14 @@ password = ""
 wheelfirechansize = 1024
 # 内部执行池 worker 数量
 workernum = 100
+# 当前 Master 节点 ID（非空时启用任务分片；留空表示单节点/不分片模式）
+nodeid = "master-1"
+# 静态 Master 节点列表（所有 Master 必须完全一致，节点 ID 唯一）
+nodes = ["master-1", "master-2", "master-3"]
+# 逻辑分片数量（生产环境应固定，不可随意修改）
+shardcount = 256
+# 每个 Master 在一致性哈希环上的虚拟节点数量（0 取默认 1000）
+nodevirtuals = 1000
 
 # 消息通知配置
 [notify]

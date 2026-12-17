@@ -24,6 +24,7 @@ import (
 	"github.com/labulaka521/crocodile/core/model"
 	pb "github.com/labulaka521/crocodile/core/proto"
 	"github.com/labulaka521/crocodile/core/schedule/pool"
+	"github.com/labulaka521/crocodile/core/schedule/shard"
 	"github.com/labulaka521/crocodile/core/schedule/wheel"
 	"github.com/labulaka521/crocodile/core/tasktype"
 	"github.com/labulaka521/crocodile/core/utils/define"
@@ -1017,16 +1018,31 @@ Check:
 // cacheSchedule2 save task status
 type cacheSchedule2 struct {
 	sync.RWMutex
-	redis   *redis.Client
-	ts      map[string]*task2
-	tw      *wheel.Wheel
-	pool    *pool.Pool
-	stopCh  chan struct{}
+	redis    *redis.Client
+	ts       map[string]*task2
+	tw       *wheel.Wheel
+	pool     *pool.Pool
+	stopCh   chan struct{}
 	stopOnce sync.Once
-	wg      sync.WaitGroup
+	wg       sync.WaitGroup
+
+	// sharder 逻辑分片器，nil 表示未启用分片（单节点/不分片模式，加载全部任务）。
+	// 构造完成后不可变，可安全并发读取。
+	sharder *shard.Sharder
+	// nodeID 当前 Master 节点 ID（用于日志）。
+	nodeID string
 
 	// runFunc 执行触发事件的函数，默认调用 task.StartRun；测试可注入。
 	runFunc func(t *task2, trigger define.Trigger)
+}
+
+// isOwnedShard 判断 taskID 对应的逻辑 Shard 是否由当前 Master 负责。
+// 未启用分片（sharder 为 nil）时返回 true，表示加载全部任务。
+func (s *cacheSchedule2) isOwnedShard(taskID string) bool {
+	if s.sharder == nil {
+		return true
+	}
+	return s.sharder.IsOwnedShard(s.sharder.ShardOf(taskID))
 }
 
 // Init2 start run already exists task from db
@@ -1045,6 +1061,14 @@ func Init2() error {
 		return err
 	}
 
+	// 初始化逻辑分片器：根据静态节点配置建立 Master 一致性哈希环。
+	// 未配置 nodeid（且无节点列表）时返回 nil，表示单节点/不分片模式。
+	sharder, err := buildSharder()
+	if err != nil {
+		log.Error("build sharder failed", zap.Error(err))
+		return err
+	}
+
 	//任务缓存管理器，用于存储任务状态，其实就是一个map，key为任务ID，value为任务结构体
 	Cron2 = &cacheSchedule2{
 		ts:      make(map[string]*task2),
@@ -1052,6 +1076,8 @@ func Init2() error {
 		tw:      wheel.New(scheduleFireChanSize()),
 		pool:    pool.New(scheduleWorkerNum(), scheduleFireChanSize()),
 		stopCh:  make(chan struct{}),
+		sharder: sharder,
+		nodeID:  config.CoreConf.Schedule.NodeID,
 		runFunc: func(t *task2, trigger define.Trigger) { t.StartRun(trigger) },
 	}
 	Cron2.pool.SetPanicHandler(func(r interface{}) {
@@ -1087,15 +1113,42 @@ func Init2() error {
 		return err
 	}
 	log.Debug("start init task", zap.Int("task", len(eps)))
+	loaded := 0
 	for _, t := range eps {
+		// 只加载当前 Master 负责的 Shard 中的任务，其余任务由对应 Master 加载。
+		if !Cron2.isOwnedShard(t.ID) {
+			continue
+		}
 		// 添加任务到任务缓存
 		Cron2.addtask(t.ID, t.Name, t.Cronexpr, GetRoutePolicy(t.HostGroupID, t.RoutePolicy), t.Run)
+		loaded++
 	}
 
 	//异步接收事件，用于更新任务状态
 	go RecvEvent()
-	log.Info("init task success", zap.Int("Total", len(eps)))
+	log.Info("init task success", zap.Int("Total", len(eps)), zap.Int("Owned", loaded), zap.String("nodeID", Cron2.nodeID))
 	return nil
+}
+
+// buildSharder 根据调度配置构建分片器。
+func buildSharder() (*shard.Sharder, error) {
+	cfg := config.CoreConf.Schedule
+	return newSharderFromConfig(cfg.NodeID, cfg.Nodes, cfg.ShardCount, cfg.NodeVirtuals)
+}
+
+// newSharderFromConfig 根据分片参数构建分片器。
+// 仅当 nodeID 与 nodes 均为空时返回 nil（单节点/不分片兼容模式，加载全部任务）；
+// 其余情况一律走 NewSharder 严格校验，配置错误返回 error，绝不静默退化为 nil。
+func newSharderFromConfig(nodeID string, nodes []string, shardCount, nodeVirtuals int) (*shard.Sharder, error) {
+	if nodeID == "" && len(nodes) == 0 {
+		return nil, nil
+	}
+	return shard.NewSharder(shard.Config{
+		NodeID:       nodeID,
+		Nodes:        nodes,
+		ShardCount:   shardCount,
+		NodeVirtuals: nodeVirtuals,
+	})
 }
 
 // Add task to schedule

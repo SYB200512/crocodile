@@ -71,6 +71,13 @@ func dealEvent(data []byte) {
 	case AddEvent:
 		fallthrough
 	case ChangeEvent:
+		// 只处理当前 Master 负责的 Shard 中的任务事件，其余忽略。
+		// 统一使用 subdata.TaskID 做归属判断，与 Delete/Run/Kill 事件保持一致，
+		// 避免非归属事件触发多余的数据库查询。
+		if !Cron2.isOwnedShard(subdata.TaskID) {
+			log.Debug("ignore task event, shard not owned", zap.String("taskid", subdata.TaskID), zap.String("nodeID", Cron2.nodeID))
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), config.CoreConf.Server.DB.MaxQueryTime.Duration)
 		defer cancel()
 		task, err := model.GetTaskByID(ctx, subdata.TaskID)
@@ -80,8 +87,18 @@ func dealEvent(data []byte) {
 		}
 		Cron2.addtask(task.ID, task.Name, task.Cronexpr, GetRoutePolicy(task.HostGroupID, task.RoutePolicy), task.Run)
 	case DeleteEvent:
+		// 只处理当前 Master 负责的 Shard 中的任务删除事件。
+		if !Cron2.isOwnedShard(subdata.TaskID) {
+			log.Debug("ignore delete event, shard not owned", zap.String("taskid", subdata.TaskID), zap.String("nodeID", Cron2.nodeID))
+			return
+		}
 		Cron2.deletetask(subdata.TaskID)
 	case RunEvent:
+		// 只处理当前 Master 负责的 Shard 中的任务运行事件。
+		if !Cron2.isOwnedShard(subdata.TaskID) {
+			log.Debug("ignore run event, shard not owned", zap.String("taskid", subdata.TaskID), zap.String("nodeID", Cron2.nodeID))
+			return
+		}
 		task, ok := Cron2.GetTask(subdata.TaskID)
 		if !ok {
 			log.Error("Can not get Task", zap.String("taskid", subdata.TaskID))
@@ -89,6 +106,11 @@ func dealEvent(data []byte) {
 		}
 		go task.StartRun(define.Manual)
 	case KillEvent:
+		// 只处理当前 Master 负责的 Shard 中的任务终止事件。
+		if !Cron2.isOwnedShard(subdata.TaskID) {
+			log.Debug("ignore kill event, shard not owned", zap.String("taskid", subdata.TaskID), zap.String("nodeID", Cron2.nodeID))
+			return
+		}
 		Cron2.killtask(subdata.TaskID)
 	default:
 		log.Warn("unsupport task event", zap.Any("data", subdata))
