@@ -425,6 +425,21 @@ func (c *fakeCluster) leadershipValue(shardID int) string {
 	return ""
 }
 
+func (c *fakeCluster) hasWaiter(shardID int, value string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sh, ok := c.shards[shardID]
+	if !ok {
+		return false
+	}
+	for _, w := range sh.waiters {
+		if w.value == value {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *fakeCluster) revokeLeadership(shardID int) {
 	c.mu.Lock()
 	if sh, ok := c.shards[shardID]; ok && sh.leader != nil {

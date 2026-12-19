@@ -542,6 +542,46 @@ func TestOwnershipLoadFailureRetry(t *testing.T) {
 	}
 }
 
+// TestOwnershipReplayGetErrorRetries 覆盖：
+// 最终校验时 GetTaskByID 返回非 ErrNotExist 错误（如 MySQL 异常）不能被当作任务删除，
+// 必须保留 Loading 并进入重试；数据库恢复后任务正常进入 Owned。
+func TestOwnershipReplayGetErrorRetries(t *testing.T) {
+	cl := newFakeCluster()
+	src := newFakeSource("task-1")
+	sid := shardIDOf("node-1", []string{"node-1"}, "task-1")
+	var fail int32 = 1
+	src.setGetHook(func(ctx context.Context, id string) (*define.GetTask, error) {
+		if atomic.LoadInt32(&fail) == 1 {
+			return nil, errors.New("mysql query failed")
+		}
+		src.mu.Lock()
+		tk, ok := src.tasks[id]
+		src.mu.Unlock()
+		if !ok {
+			return nil, define.ErrNotExist{Value: id}
+		}
+		cp := tk
+		return &cp, nil
+	})
+	s, m, _ := newOwnNode(t, cl, "node-1", "inst-1", src, nil)
+	waitFor(t, 3*time.Second, "get error keeps loading and schedules retry", func() bool {
+		cur := m.inspect(sid)
+		return cur.state == shardLoading && cur.leadership && !cur.owned && cur.retryBackoff > 0
+	})
+	if _, ok := s.GetTask("task-1"); ok {
+		t.Fatalf("replay error must not publish partial task")
+	}
+	atomic.StoreInt32(&fail, 0)
+	waitFor(t, 4*time.Second, "replay retry succeeds", func() bool {
+		cur := m.inspect(sid)
+		if cur.state != shardOwned || !cur.owned || cur.retryBackoff != 0 {
+			return false
+		}
+		_, ok := s.GetTask("task-1")
+		return ok
+	})
+}
+
 // TestOwnershipLeaderLostDuringLoadingDropsLateLoader 覆盖：
 // Loading 期间失去 Leadership，旧 Loader 的迟到结果必须丢弃，新 Leadership 重新加载生效。
 func TestOwnershipLeaderLostDuringLoadingDropsLateLoader(t *testing.T) {
@@ -746,7 +786,8 @@ func TestOwnershipSameNodeMultiInstanceTakeover(t *testing.T) {
 	s2, m2, _ := newOwnNode(t, cl, "node-1", "inst-b", src, nil)
 	waitFor(t, 3*time.Second, "inst-b campaigning behind leader", func() bool {
 		cur := m2.inspect(sid)
-		return cur.state == shardCampaigning && !cur.leadership && cur.desired
+		return cur.state == shardCampaigning && !cur.leadership && cur.desired &&
+			cl.hasWaiter(sid, "inst-b")
 	})
 	if cl.leadershipValue(sid) != "inst-a" {
 		t.Fatalf("expected inst-a leader, got %q", cl.leadershipValue(sid))
@@ -763,15 +804,22 @@ func TestOwnershipSameNodeMultiInstanceTakeover(t *testing.T) {
 
 	// inst-a Session 失效：Leadership 释放并提升等待者 inst-b 接管。
 	c1.expireSession()
-	waitFor(t, 8*time.Second, "inst-b takes over shard", func() bool {
+	deadline := time.Now().Add(8 * time.Second)
+	for {
 		cur := m2.inspect(sid)
-		if cur.state != shardOwned || !cur.owned {
-			return false
+		if cur.state == shardOwned && cur.owned {
+			_, okA := s2.GetTask("task-a")
+			_, okB := s2.GetTask("task-b")
+			if okA && okB {
+				break
+			}
 		}
-		_, okA := s2.GetTask("task-a")
-		_, okB := s2.GetTask("task-b")
-		return okA && okB
-	})
+		if time.Now().After(deadline) {
+			t.Fatalf("timeout waiting for inst-b takes over shard: m2=%+v m1=%+v leader=%q",
+				cur, m1.inspect(sid), cl.leadershipValue(sid))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if cl.leadershipValue(sid) != "inst-b" {
 		t.Fatalf("expected inst-b leader after takeover, got %q", cl.leadershipValue(sid))
 	}

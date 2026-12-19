@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/labulaka521/crocodile/common/log"
@@ -259,7 +260,10 @@ func (m *ownershipManager) runQuery(req queryRequest) *queryResult {
 	get := func(id string) (*define.GetTask, bool, error) {
 		t, err := m.cfg.source.GetByID(ctx, id)
 		if err != nil {
-			if _, ok := err.(define.ErrNotExist); ok {
+			// model.GetTaskByID 在任务不存在时返回 define.ErrNotExist{Value:id}；
+			// 仅将该错误视为 notFound，数据库/上下文等其他错误必须向上返回以触发重试。
+			var notExist define.ErrNotExist
+			if errors.As(err, &notExist) {
 				return nil, true, nil
 			}
 			return nil, false, err
