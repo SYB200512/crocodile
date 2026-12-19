@@ -1,0 +1,660 @@
+package schedule
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/labulaka521/crocodile/common/log"
+	"github.com/labulaka521/crocodile/core/schedule/cluster"
+	"github.com/labulaka521/crocodile/core/schedule/shard"
+	"github.com/labulaka521/crocodile/core/schedule/wheel"
+	"github.com/labulaka521/crocodile/core/utils/define"
+	"go.uber.org/zap"
+)
+
+type shardState int
+
+const (
+	shardUnowned shardState = iota
+	shardCampaigning
+	shardLoading
+	shardOwned
+	shardReleasing
+)
+
+type ownEventKind int
+
+const (
+	evStart ownEventKind = iota
+	evShutdown
+	evMembers
+	evCampaignResult
+	evLeaderLost
+	evSessionLost
+	evReconnected
+	evLoadResult
+	evLoadRetry
+	evQueryResult
+	evPubSub
+	evFire
+	evResync
+	evResignDone
+	evInspect
+)
+
+// ownInspect 是测试/诊断用的状态快照，通过事件循环串行获取，避免数据竞争。
+type ownInspect struct {
+	shardID         int
+	state           shardState
+	epoch           uint64
+	leadership      bool
+	desired         bool
+	pending         int
+	campaignAttempt uint64
+	loadAttempt     uint64
+	stage           loadStage
+	retryBackoff    time.Duration
+	overflowCount   int
+	owned           bool
+	activeCampaign  int
+	activeMonitor   int
+	activeResign    int
+	sessionGen      uint64
+	paused          bool
+	closing         bool
+}
+
+type loadStage int
+
+const (
+	stageNone loadStage = iota
+	stageReplay
+)
+
+type shardLocalState struct {
+	shardID int
+	state   shardState
+	epoch   uint64
+
+	campaignAttempt uint64
+	loadAttempt     uint64
+	leadership      bool
+	desired         bool
+	eventSeq        uint64
+	taskSeq         map[string]uint64
+
+	tasks         map[string]struct{}
+	pending       []EventData
+	snapshotTasks map[string]define.GetTask
+	stage         loadStage
+
+	campaignCancel context.CancelFunc
+	monitorCancel  context.CancelFunc
+	election       cluster.ShardElection
+
+	retryTimer   *time.Timer
+	retryBackoff time.Duration
+	retryToken   uint64
+
+	overflowCount int
+}
+
+type loadRequest struct {
+	shardID     int
+	loadAttempt uint64
+	sessionGen  uint64
+	epoch       uint64
+	sharder     *shard.Sharder
+}
+
+type loadKey struct {
+	shardID     int
+	loadAttempt uint64
+}
+
+type loadResult struct {
+	requests   []loadRequest
+	grouped    map[loadKey][]define.GetTask
+	sessionGen uint64
+	err        error
+}
+
+type queryKind int
+
+const (
+	queryTask queryKind = iota
+	queryReplay
+)
+
+type queryRequest struct {
+	kind          queryKind
+	sessionGen    uint64
+	shardID       int
+	epoch         uint64
+	loadAttempt   uint64
+	taskID        string
+	seq           uint64
+	events        []EventData
+	snapshotTasks map[string]define.GetTask
+}
+
+type queryResult struct {
+	req        queryRequest
+	task       *define.GetTask
+	notFound   bool
+	err        error
+	finalTasks map[string]define.GetTask
+	runOps     []EventData
+}
+
+type ownEvent struct {
+	kind            ownEventKind
+	sessionGen      uint64
+	shardID         int
+	campaignAttempt uint64
+	loadAttempt     uint64
+	epoch           uint64
+	election        cluster.ShardElection
+	err             error
+	snap            cluster.MemberSnapshot
+	reset           bool
+	coord           cluster.Coordinator
+	req             queryRequest
+	res             *queryResult
+	batch           *loadResult
+	data            EventData
+	fire            wheel.FireEvent
+	retryToken      uint64
+	inspectCh       chan ownInspect
+}
+
+type ownConfig struct {
+	nodeID        string
+	instanceID    string
+	shardCount    int
+	nodeVirtuals  int
+	coordFactory  func() (cluster.Coordinator, error)
+	source        taskSource
+	pendingLimit  int
+	loadTimeout   time.Duration
+	queryTimeout  time.Duration
+	resignTimeout time.Duration
+}
+
+type ownershipManager struct {
+	s   *cacheSchedule2
+	cfg ownConfig
+
+	events    chan ownEvent
+	stopCh    chan struct{}
+	done      chan struct{}
+	loopDone  chan struct{}
+	closeOnce sync.Once
+
+	loadReqCh    chan loadRequest
+	queryReqCh   chan queryRequest
+	loaderCtx    context.Context
+	loaderCancel context.CancelFunc
+	loaderDone   chan struct{}
+	queryCtx     context.Context
+	queryCancel  context.CancelFunc
+	queryDone    chan struct{}
+
+	mu          sync.RWMutex
+	ownedMap    map[int]bool
+	epochMap    map[int]uint64
+	pausedFlag  bool
+	closingFlag bool
+	sharderRef  *shard.Sharder
+
+	// loop 独占状态
+	started        bool
+	closing        bool
+	paused         bool
+	reconnecting   bool
+	coord          cluster.Coordinator
+	sessionGen     uint64
+	sharder        *shard.Sharder
+	shards         map[int]*shardLocalState
+	activeCampaign int
+	activeMonitor  int
+	activeResign   int
+	watchCancel    context.CancelFunc
+	initCoord      cluster.Coordinator
+	initSnap       cluster.MemberSnapshot
+}
+
+func newOwnershipManager(s *cacheSchedule2, cfg ownConfig, coord cluster.Coordinator, snap cluster.MemberSnapshot) *ownershipManager {
+	if cfg.pendingLimit <= 0 {
+		cfg.pendingLimit = 256
+	}
+	if cfg.loadTimeout <= 0 {
+		cfg.loadTimeout = 10 * time.Second
+	}
+	if cfg.queryTimeout <= 0 {
+		cfg.queryTimeout = 5 * time.Second
+	}
+	if cfg.resignTimeout <= 0 {
+		cfg.resignTimeout = 2 * time.Second
+	}
+	if cfg.source == nil {
+		cfg.source = defaultTaskSource{}
+	}
+	m := &ownershipManager{
+		s:          s,
+		cfg:        cfg,
+		events:     make(chan ownEvent, 1024),
+		stopCh:     make(chan struct{}),
+		done:       make(chan struct{}),
+		loopDone:   make(chan struct{}),
+		ownedMap:   make(map[int]bool),
+		epochMap:   make(map[int]uint64),
+		shards:     make(map[int]*shardLocalState),
+		loadReqCh:  make(chan loadRequest, 1024),
+		queryReqCh: make(chan queryRequest, 2048),
+		initCoord:  coord,
+		initSnap:   snap,
+	}
+	return m
+}
+
+func (m *ownershipManager) Start() {
+	m.loaderCtx, m.loaderCancel = context.WithCancel(context.Background())
+	m.queryCtx, m.queryCancel = context.WithCancel(context.Background())
+	m.loaderDone = make(chan struct{})
+	m.queryDone = make(chan struct{})
+	go m.loaderLoop()
+	go m.queryLoop()
+	go m.loop()
+}
+
+func (m *ownershipManager) post(ev ownEvent) {
+	select {
+	case m.events <- ev:
+	case <-m.done:
+	}
+}
+
+func (m *ownershipManager) postFire(ev wheel.FireEvent) {
+	m.post(ownEvent{kind: evFire, fire: ev})
+}
+
+func (m *ownershipManager) postPubSub(data EventData) {
+	m.post(ownEvent{kind: evPubSub, data: data})
+}
+
+func (m *ownershipManager) member() cluster.Member {
+	return cluster.Member{NodeID: m.cfg.nodeID, InstanceID: m.cfg.instanceID}
+}
+
+func (m *ownershipManager) pendingLimit() int {
+	if m.cfg.pendingLimit <= 0 {
+		return 256
+	}
+	return m.cfg.pendingLimit
+}
+
+func (m *ownershipManager) loop() {
+	defer close(m.loopDone)
+	defer close(m.done)
+	for _, ev := range []ownEvent{{kind: evStart}} {
+		m.handleEvent(ev)
+	}
+	for {
+		select {
+		case ev := <-m.events:
+			m.handleEvent(ev)
+			if m.checkClosingDoneLocked() {
+				return
+			}
+		case <-m.stopCh:
+			return
+		}
+	}
+}
+
+func (m *ownershipManager) handleEvent(ev ownEvent) {
+	switch ev.kind {
+	case evStart:
+		if m.initCoord == nil {
+			return
+		}
+		m.coord = m.initCoord
+		m.sessionGen = 1
+		m.started = true
+		m.startWatchLocked(m.coord, m.initSnap, m.sessionGen)
+		m.startSessionWatchLocked(m.coord, m.sessionGen)
+		m.applyMembersLocked(m.initSnap)
+	case evShutdown:
+		m.beginClosingLocked()
+	case evMembers:
+		if m.closing || !m.started || ev.sessionGen != m.sessionGen || m.paused {
+			return
+		}
+		m.applyMembersLocked(ev.snap)
+	case evCampaignResult:
+		m.handleCampaignResultLocked(ev)
+	case evLeaderLost:
+		m.handleLeaderLostLocked(ev)
+	case evSessionLost:
+		m.handleSessionLostLocked(ev)
+	case evReconnected:
+		m.handleReconnectedLocked(ev)
+	case evLoadResult:
+		m.handleLoadResultLocked(ev)
+	case evLoadRetry:
+		m.handleLoadRetryLocked(ev)
+	case evQueryResult:
+		m.handleQueryResultLocked(ev)
+	case evPubSub:
+		m.handlePubSubLocked(ev.data)
+	case evFire:
+		if m.closing || m.paused {
+			return
+		}
+		m.s.handleFire(ev.fire)
+	case evResync:
+		if m.closing || m.paused {
+			return
+		}
+		m.reconcileLocked()
+	case evResignDone:
+		if m.activeResign > 0 {
+			m.activeResign--
+		}
+		if ev.err != nil {
+			log.Warn("resign leadership failed", zap.Error(ev.err))
+		}
+	case evInspect:
+		if ev.inspectCh == nil {
+			return
+		}
+		res := ownInspect{
+			shardID:        ev.shardID,
+			activeCampaign: m.activeCampaign,
+			activeMonitor:  m.activeMonitor,
+			activeResign:   m.activeResign,
+			sessionGen:     m.sessionGen,
+			paused:         m.paused,
+			closing:        m.closing,
+		}
+		if st := m.shards[ev.shardID]; st != nil {
+			res.state = st.state
+			res.epoch = st.epoch
+			res.leadership = st.leadership
+			res.desired = st.desired
+			res.pending = len(st.pending)
+			res.campaignAttempt = st.campaignAttempt
+			res.loadAttempt = st.loadAttempt
+			res.stage = st.stage
+			res.retryBackoff = st.retryBackoff
+			res.overflowCount = st.overflowCount
+		}
+		m.mu.RLock()
+		res.owned = m.ownedMap[ev.shardID]
+		m.mu.RUnlock()
+		ev.inspectCh <- res
+	}
+}
+
+// inspect 通过事件循环串行获取指定 Shard 的本地状态（用于测试/诊断）。
+func (m *ownershipManager) inspect(shardID int) ownInspect {
+	ch := make(chan ownInspect, 1)
+	select {
+	case m.events <- ownEvent{kind: evInspect, shardID: shardID, inspectCh: ch}:
+	case <-m.done:
+		return ownInspect{}
+	}
+	select {
+	case v := <-ch:
+		return v
+	case <-m.done:
+		return ownInspect{}
+	}
+}
+
+// ---------- 对外快照访问（线程安全） ----------
+
+func (m *ownershipManager) isOwnedShard(taskID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closingFlag || m.pausedFlag {
+		return false
+	}
+	sh := m.sharderRef
+	if sh == nil {
+		return false
+	}
+	return m.ownedMap[sh.ShardOf(taskID)]
+}
+
+func (m *ownershipManager) currentEpochForTask(taskID string) uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sh := m.sharderRef
+	if sh == nil {
+		return 0
+	}
+	return m.epochMap[sh.ShardOf(taskID)]
+}
+
+func (m *ownershipManager) fireValid(ev wheel.FireEvent) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closingFlag || m.pausedFlag {
+		return false
+	}
+	sh := m.sharderRef
+	if sh == nil {
+		return false
+	}
+	sid := sh.ShardOf(ev.ID)
+	if !m.ownedMap[sid] {
+		return false
+	}
+	return m.epochMap[sid] == ev.Epoch
+}
+
+func (m *ownershipManager) shardOfTask(taskID string) (int, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sh := m.sharderRef
+	if sh == nil {
+		return 0, false
+	}
+	return sh.ShardOf(taskID), true
+}
+
+func (m *ownershipManager) setOwned(shardID int, v bool) {
+	m.mu.Lock()
+	if v {
+		m.ownedMap[shardID] = true
+	} else {
+		delete(m.ownedMap, shardID)
+	}
+	m.mu.Unlock()
+}
+
+func (m *ownershipManager) setEpoch(shardID int, epoch uint64) {
+	m.mu.Lock()
+	m.epochMap[shardID] = epoch
+	m.mu.Unlock()
+}
+
+func (m *ownershipManager) setPaused(p bool) {
+	m.mu.Lock()
+	m.pausedFlag = p
+	m.mu.Unlock()
+}
+
+func (m *ownershipManager) setClosing() {
+	m.mu.Lock()
+	m.closingFlag = true
+	m.mu.Unlock()
+}
+
+func (m *ownershipManager) setSharder(sh *shard.Sharder) {
+	m.mu.Lock()
+	m.sharderRef = sh
+	m.mu.Unlock()
+}
+
+// currentSharderSnapshot 返回只读环引用（用于 loader 分组）。
+func (m *ownershipManager) currentSharderSnapshot() *shard.Sharder {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.sharderRef
+}
+
+func (m *ownershipManager) ensureShardLocked(shardID int) *shardLocalState {
+	st, ok := m.shards[shardID]
+	if !ok {
+		st = &shardLocalState{
+			shardID: shardID,
+			state:   shardUnowned,
+			tasks:   make(map[string]struct{}),
+			taskSeq: make(map[string]uint64),
+		}
+		m.shards[shardID] = st
+	}
+	return st
+}
+
+func (m *ownershipManager) releaseShardLocked(shardID int) cluster.ShardElection {
+	st := m.shards[shardID]
+	if st == nil {
+		return nil
+	}
+	if st.state == shardOwned || st.state == shardLoading {
+		st.epoch++
+		m.setEpoch(shardID, st.epoch)
+		m.clearShardTasksLocked(st)
+	}
+	if st.campaignCancel != nil {
+		st.campaignCancel()
+		st.campaignCancel = nil
+	}
+	if st.monitorCancel != nil {
+		st.monitorCancel()
+		st.monitorCancel = nil
+	}
+	if st.retryTimer != nil {
+		st.retryTimer.Stop()
+		st.retryTimer = nil
+	}
+	st.retryToken++
+	st.pending = nil
+	st.snapshotTasks = nil
+	st.stage = stageNone
+	st.leadership = false
+	st.state = shardUnowned
+	m.setOwned(shardID, false)
+	el := st.election
+	st.election = nil
+	return el
+}
+
+func (m *ownershipManager) clearShardTasksLocked(st *shardLocalState) {
+	for id := range st.tasks {
+		m.s.deletetask(id)
+	}
+	st.tasks = make(map[string]struct{})
+	m.setOwned(st.shardID, false)
+}
+
+func (m *ownershipManager) applyTaskLocked(st *shardLocalState, t *define.GetTask) {
+	if t == nil {
+		return
+	}
+	st.tasks[t.ID] = struct{}{}
+	m.s.addtask(t.ID, t.Name, t.Cronexpr, GetRoutePolicy(t.HostGroupID, t.RoutePolicy), t.Run)
+}
+
+func (m *ownershipManager) startResign(election cluster.ShardElection) {
+	if election == nil {
+		return
+	}
+	m.activeResign++
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), m.cfg.resignTimeout)
+		err := election.Resign(ctx)
+		cancel()
+		m.post(ownEvent{kind: evResignDone, err: err})
+	}()
+}
+
+// shutdown 供 cacheSchedule2.Shutdown 调用：阻塞直到 Closing 状态机完成。
+func (m *ownershipManager) shutdown() {
+	m.closeOnce.Do(func() {
+		m.setClosing()
+		m.post(ownEvent{kind: evShutdown})
+		<-m.loopDone
+		// 停止 loader / query worker，确保迟到结果不会再生效
+		m.loaderCancel()
+		m.queryCancel()
+		<-m.loaderDone
+		<-m.queryDone
+		// 注销成员并关闭 Session/Client
+		if m.coord != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), m.cfg.resignTimeout)
+			_ = m.coord.Unregister(ctx, m.member())
+			cancel()
+			_ = m.coord.Close()
+		}
+		close(m.stopCh)
+	})
+}
+
+func (m *ownershipManager) beginClosingLocked() {
+	if m.closing {
+		return
+	}
+	m.closing = true
+	if m.watchCancel != nil {
+		m.watchCancel()
+		m.watchCancel = nil
+	}
+	if m.loaderCancel != nil {
+		m.loaderCancel()
+	}
+	if m.queryCancel != nil {
+		m.queryCancel()
+	}
+	for _, st := range m.shards {
+		wasLeader := st.leadership || st.state == shardLoading || st.state == shardOwned
+		st.campaignAttempt++
+		st.loadAttempt++
+		el := m.releaseShardLocked(st.shardID)
+		if wasLeader && el != nil {
+			m.startResign(el)
+		}
+	}
+}
+
+func (m *ownershipManager) checkClosingDoneLocked() bool {
+	if !m.closing {
+		return false
+	}
+	if m.activeCampaign > 0 || m.activeMonitor > 0 || m.activeResign > 0 {
+		return false
+	}
+	return true
+}
+
+// sortedNodeIDs 对成员快照按 nodeID 去重并排序，供一致性哈希环使用。
+func sortedNodeIDs(snap cluster.MemberSnapshot) []string {
+	set := make(map[string]struct{}, len(snap.Members))
+	for _, mem := range snap.Members {
+		if mem.NodeID != "" {
+			set[mem.NodeID] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}

@@ -1,0 +1,411 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"go.etcd.io/etcd/api/v3/mvccpb"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/client/v3/concurrency"
+)
+
+const (
+	defaultDialTimeout = 5 * time.Second
+	defaultLeaseTTL    = 10 * time.Second
+	minLeaseTTL        = 3 * time.Second
+	defaultKeyPrefix   = "/crocodile"
+)
+
+// EtcdCoordinator 基于 etcd 的 Coordinator 实现。
+type EtcdCoordinator struct {
+	client   *clientv3.Client
+	session  *concurrency.Session
+	prefix   string
+	leaseTTL time.Duration
+}
+
+// NewEtcdCoordinator 创建连接并建立 Session，连接失败立即返回 error。
+func NewEtcdCoordinator(cfg Config) (*EtcdCoordinator, error) {
+	if len(cfg.Endpoints) == 0 {
+		return nil, errors.New("cluster: endpoints must not be empty")
+	}
+	dialTimeout := time.Duration(cfg.DialTimeout) * time.Millisecond
+	if dialTimeout <= 0 {
+		dialTimeout = defaultDialTimeout
+	}
+	leaseTTL := time.Duration(cfg.LeaseTTL) * time.Millisecond
+	if leaseTTL <= 0 {
+		leaseTTL = defaultLeaseTTL
+	}
+	prefix := cfg.KeyPrefix
+	if prefix == "" {
+		prefix = defaultKeyPrefix
+	}
+	prefix = strings.TrimSuffix(prefix, "/")
+
+	client, err := clientv3.New(clientv3.Config{
+		Endpoints:   cfg.Endpoints,
+		DialTimeout: dialTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cluster: create etcd client failed: %w", err)
+	}
+	checkCtx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	_, err = client.Get(checkCtx, prefix+"/_health")
+	cancel()
+	if err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("cluster: connect etcd failed: %w", err)
+	}
+	ttlSec := int(leaseTTL / time.Second)
+	if ttlSec < 1 {
+		ttlSec = int(minLeaseTTL / time.Second)
+	}
+	session, err := concurrency.NewSession(client, concurrency.WithTTL(ttlSec))
+	if err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("cluster: create etcd session failed: %w", err)
+	}
+	return &EtcdCoordinator{
+		client:   client,
+		session:  session,
+		prefix:   prefix,
+		leaseTTL: leaseTTL,
+	}, nil
+}
+
+func (c *EtcdCoordinator) memberPrefix() string {
+	return c.prefix + "/members/"
+}
+
+func (c *EtcdCoordinator) memberKey(inst Member) string {
+	return c.memberPrefix() + inst.NodeID + "/" + inst.InstanceID
+}
+
+// Register 使用 Session 租约写入当前实例成员 Key。
+func (c *EtcdCoordinator) Register(ctx context.Context, inst Member) error {
+	if inst.NodeID == "" || inst.InstanceID == "" {
+		return errors.New("cluster: nodeID and instanceID must not be empty")
+	}
+	data, err := json.Marshal(inst)
+	if err != nil {
+		return fmt.Errorf("cluster: marshal member failed: %w", err)
+	}
+	_, err = c.client.Put(ctx, c.memberKey(inst), string(data), clientv3.WithLease(c.session.Lease()))
+	if err != nil {
+		return fmt.Errorf("cluster: register member failed: %w", err)
+	}
+	return nil
+}
+
+// Unregister 仅删除自己的成员 Key，不影响同 nodeID 的其他实例。
+func (c *EtcdCoordinator) Unregister(ctx context.Context, inst Member) error {
+	if inst.NodeID == "" || inst.InstanceID == "" {
+		return errors.New("cluster: nodeID and instanceID must not be empty")
+	}
+	_, err := c.client.Delete(ctx, c.memberKey(inst))
+	if err != nil {
+		return fmt.Errorf("cluster: unregister member failed: %w", err)
+	}
+	return nil
+}
+
+// Snapshot 获取当前存活成员完整快照及 etcd Revision。
+func (c *EtcdCoordinator) Snapshot(ctx context.Context) (MemberSnapshot, error) {
+	resp, err := c.client.Get(ctx, c.memberPrefix(), clientv3.WithPrefix())
+	if err != nil {
+		return MemberSnapshot{}, fmt.Errorf("cluster: snapshot members failed: %w", err)
+	}
+	members := make([]Member, 0, len(resp.Kvs))
+	for _, kv := range resp.Kvs {
+		var m Member
+		if err := json.Unmarshal(kv.Value, &m); err != nil {
+			// 兼容历史/异常数据：至少从 key 路径还原身份。
+			parts := strings.Split(strings.TrimPrefix(string(kv.Key), c.memberPrefix()), "/")
+			if len(parts) == 2 {
+				m = Member{NodeID: parts[0], InstanceID: parts[1]}
+			} else {
+				continue
+			}
+		}
+		members = append(members, m)
+	}
+	return MemberSnapshot{Members: members, Revision: resp.Header.Revision}, nil
+}
+
+// SessionDone 返回 Session 租约失效信号。
+func (c *EtcdCoordinator) SessionDone() <-chan struct{} {
+	return c.session.Done()
+}
+
+// LeaseID 返回当前 Session 的 lease ID（测试与诊断使用）。
+func (c *EtcdCoordinator) LeaseID() clientv3.LeaseID {
+	return c.session.Lease()
+}
+
+// Close 关闭 Session 与 etcd Client。
+func (c *EtcdCoordinator) Close() error {
+	if c.session != nil {
+		_ = c.session.Close()
+	}
+	if c.client != nil {
+		return c.client.Close()
+	}
+	return nil
+}
+
+// Watch 从 fromRev+1 开始监听成员前缀；断线/Compaction 时重新 Snapshot 并 Reset 通知。
+func (c *EtcdCoordinator) Watch(ctx context.Context, fromRev int64) (<-chan MemberUpdate, error) {
+	out := make(chan MemberUpdate, 16)
+	go c.watchLoop(ctx, fromRev+1, out)
+	return out, nil
+}
+
+func (c *EtcdCoordinator) watchLoop(ctx context.Context, watchRev int64, out chan<- MemberUpdate) {
+	defer close(out)
+	prefix := c.memberPrefix()
+	if watchRev <= 0 {
+		watchRev = 1
+	}
+	for {
+		if ctx.Err() != nil || c.sessionExpired() {
+			return
+		}
+		wctx, cancel := context.WithCancel(ctx)
+		stopSession := make(chan struct{})
+		go func() {
+			select {
+			case <-c.SessionDone():
+				cancel()
+			case <-stopSession:
+			}
+		}()
+		wch := c.client.Watch(wctx, prefix, clientv3.WithPrefix(), clientv3.WithRev(watchRev))
+		needResync := false
+		restart := false
+		for !restart && !needResync {
+			select {
+			case <-ctx.Done():
+				cancel()
+				close(stopSession)
+				return
+			case <-c.SessionDone():
+				cancel()
+				close(stopSession)
+				return
+			case resp, ok := <-wch:
+				if !ok {
+					needResync = true
+					break
+				}
+				if resp.Canceled {
+					// 包含 ErrCompacted 等情况：重新 Snapshot
+					needResync = true
+					break
+				}
+				if len(resp.Events) == 0 {
+					continue
+				}
+				snap, err := c.Snapshot(ctx)
+				if err != nil {
+					needResync = true
+					break
+				}
+				if !sendUpdate(ctx, c.SessionDone(), out, MemberUpdate{Snapshot: snap}) {
+					cancel()
+					close(stopSession)
+					return
+				}
+				watchRev = snap.Revision + 1
+				restart = true
+			}
+		}
+		cancel()
+		close(stopSession)
+		if ctx.Err() != nil || c.sessionExpired() {
+			return
+		}
+		if needResync {
+			snap, err := c.Snapshot(ctx)
+			if err != nil {
+				if !sleepDone(ctx, c.SessionDone(), 200*time.Millisecond) {
+					return
+				}
+				continue
+			}
+			if !sendUpdate(ctx, c.SessionDone(), out, MemberUpdate{Snapshot: snap, Reset: true}) {
+				return
+			}
+			watchRev = snap.Revision + 1
+			if !sleepDone(ctx, c.SessionDone(), 100*time.Millisecond) {
+				return
+			}
+		}
+	}
+}
+
+func (c *EtcdCoordinator) sessionExpired() bool {
+	select {
+	case <-c.session.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func sendUpdate(ctx context.Context, done <-chan struct{}, out chan<- MemberUpdate, u MemberUpdate) bool {
+	select {
+	case out <- u:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-done:
+		return false
+	}
+}
+
+func sleepDone(ctx context.Context, done <-chan struct{}, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-done:
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// NewElection 为指定 shard 创建 Election 对象。
+func (c *EtcdCoordinator) NewElection(shardID int) ShardElection {
+	prefix := fmt.Sprintf("%s/shards/%d/election", c.prefix, shardID)
+	return &etcdElection{
+		c: c,
+		e: concurrency.NewElection(c.session, prefix),
+	}
+}
+
+type etcdElection struct {
+	c *EtcdCoordinator
+	e *concurrency.Election
+}
+
+func (e *etcdElection) Campaign(ctx context.Context, value string) error {
+	return e.e.Campaign(ctx, value)
+}
+
+func (e *etcdElection) Resign(ctx context.Context) error {
+	return e.e.Resign(ctx)
+}
+
+// WatchLeadership 采用 Get 确认 + 从 Get.Revision+1 Watch 的方式避免漏掉已发生的删除事件。
+func (e *etcdElection) WatchLeadership(ctx context.Context, value string) error {
+	key := e.e.Key()
+	if key == "" {
+		return ErrLeadershipLost
+	}
+	rev, err := e.verify(ctx, key, value)
+	if err != nil {
+		return err
+	}
+	watchRev := rev + 1
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		wctx, cancel := context.WithCancel(ctx)
+		stopSession := make(chan struct{})
+		go func() {
+			select {
+			case <-e.c.SessionDone():
+				cancel()
+			case <-stopSession:
+			}
+		}()
+		wch := e.c.client.Watch(wctx, key, clientv3.WithRev(watchRev))
+		needRecheck := false
+		lost := false
+		for !needRecheck && !lost {
+			select {
+			case <-ctx.Done():
+				cancel()
+				close(stopSession)
+				return ctx.Err()
+			case <-e.c.SessionDone():
+				cancel()
+				close(stopSession)
+				return ErrLeadershipLost
+			case resp, ok := <-wch:
+				if !ok {
+					needRecheck = true
+					break
+				}
+				if resp.Canceled {
+					needRecheck = true
+					break
+				}
+				for _, ev := range resp.Events {
+					if ev.Type == mvccpb.DELETE {
+						lost = true
+						break
+					}
+					if string(ev.Kv.Value) != value {
+						lost = true
+						break
+					}
+				}
+				if resp.Header.Revision+1 > watchRev {
+					watchRev = resp.Header.Revision + 1
+				}
+			}
+		}
+		cancel()
+		close(stopSession)
+		if lost {
+			return ErrLeadershipLost
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e.c.sessionExpired() {
+			return ErrLeadershipLost
+		}
+		// Watch 断开后不能认为仍然有效：重新 Get 确认 Leader Key。
+		rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
+		rev, err = e.verify(rctx, key, value)
+		rcancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrLeadershipLost
+		}
+		watchRev = rev + 1
+		if !sleepDone(ctx, e.c.SessionDone(), 50*time.Millisecond) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrLeadershipLost
+		}
+	}
+}
+
+// verify Get Leader Key 并确认 Value 等于 value，返回 Get 的 Header.Revision。
+func (e *etcdElection) verify(ctx context.Context, key, value string) (int64, error) {
+	resp, err := e.c.client.Get(ctx, key)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, ErrLeadershipLost
+	}
+	if len(resp.Kvs) == 0 || string(resp.Kvs[0].Value) != value {
+		return 0, ErrLeadershipLost
+	}
+	return resp.Header.Revision, nil
+}

@@ -43,6 +43,8 @@ type FireEvent struct {
 	ID       string
 	Gen      uint64
 	FireTime int64
+	// Epoch 分片所有权代次（本地），用于使分片迁移后的旧事件失效。
+	Epoch uint64
 }
 
 // timerEntry 表示一个已登记的时间轮定时任务，并保存其在轮/堆中的位置索引，
@@ -51,6 +53,7 @@ type timerEntry struct {
 	id        string
 	expireSec int64
 	gen       uint64
+	epoch     uint64
 
 	placed  bool // 是否位于某个槽或堆中
 	level   int
@@ -62,10 +65,14 @@ type timerEntry struct {
 // timerHeap 溢出最小堆，按 expireSec 升序。
 type timerHeap []*timerEntry
 
-func (h timerHeap) Len() int            { return len(h) }
-func (h timerHeap) Less(i, j int) bool  { return h[i].expireSec < h[j].expireSec }
-func (h timerHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i]; h[i].heapIdx = i; h[j].heapIdx = j }
-func (h *timerHeap) Push(x interface{}) { e := x.(*timerEntry); e.heapIdx = len(*h); *h = append(*h, e) }
+func (h timerHeap) Len() int           { return len(h) }
+func (h timerHeap) Less(i, j int) bool { return h[i].expireSec < h[j].expireSec }
+func (h timerHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i]; h[i].heapIdx = i; h[j].heapIdx = j }
+func (h *timerHeap) Push(x interface{}) {
+	e := x.(*timerEntry)
+	e.heapIdx = len(*h)
+	*h = append(*h, e)
+}
 func (h *timerHeap) Pop() interface{} {
 	old := *h
 	n := len(old)
@@ -89,8 +96,8 @@ type Wheel struct {
 
 	curSec int64
 
-	now          func() time.Time // 可注入时钟
-	onClockJump  func(steps int64)
+	now         func() time.Time // 可注入时钟
+	onClockJump func(steps int64)
 
 	fireCh   chan FireEvent
 	stopCh   chan struct{}
@@ -141,7 +148,12 @@ func (w *Wheel) SetClockJumpHandler(fn func(steps int64)) {
 // Add 添加或替换一个定时任务，在 expireAt 到达时通过 Fire 通道触发。
 // 返回本次登记的版本号（Generation），版本号由 wheel 统一管理、单调递增。
 func (w *Wheel) Add(id string, expireAt time.Time) uint64 {
-	return w.add(id, expireAt.Unix())
+	return w.addWithEpoch(id, expireAt.Unix(), 0)
+}
+
+// AddWithEpoch 添加或替换定时任务并记录分片所有权代次，事件触发时通过 FireEvent.Epoch 返回。
+func (w *Wheel) AddWithEpoch(id string, expireAt time.Time, epoch uint64) uint64 {
+	return w.addWithEpoch(id, expireAt.Unix(), epoch)
 }
 
 // Remove 删除一个定时任务。任务不存在时无副作用。
@@ -188,6 +200,10 @@ func (w *Wheel) Stop() {
 }
 
 func (w *Wheel) add(id string, expireSec int64) uint64 {
+	return w.addWithEpoch(id, expireSec, 0)
+}
+
+func (w *Wheel) addWithEpoch(id string, expireSec int64, epoch uint64) uint64 {
 	var fired []FireEvent
 	var gen uint64
 
@@ -198,7 +214,7 @@ func (w *Wheel) add(id string, expireSec int64) uint64 {
 		w.detachLocked(old)
 		delete(w.index, id)
 	}
-	e := &timerEntry{id: id, expireSec: expireSec, gen: gen}
+	e := &timerEntry{id: id, expireSec: expireSec, gen: gen, epoch: epoch}
 	w.index[id] = e
 	fired = w.placeLocked(e)
 	w.mu.Unlock()
@@ -212,7 +228,7 @@ func (w *Wheel) add(id string, expireSec int64) uint64 {
 func (w *Wheel) placeLocked(e *timerEntry) []FireEvent {
 	delay := e.expireSec - w.curSec
 	if delay <= 0 {
-		return []FireEvent{{ID: e.id, Gen: e.gen, FireTime: e.expireSec}}
+		return []FireEvent{{ID: e.id, Gen: e.gen, FireTime: e.expireSec, Epoch: e.epoch}}
 	}
 	switch {
 	case delay < secondSpan:
@@ -297,7 +313,7 @@ func (w *Wheel) fireAllDueLocked(nowSec int64) []FireEvent {
 	for id, e := range w.index {
 		if e.expireSec <= nowSec {
 			w.detachLocked(e)
-			fired = append(fired, FireEvent{ID: id, Gen: e.gen, FireTime: e.expireSec})
+			fired = append(fired, FireEvent{ID: id, Gen: e.gen, FireTime: e.expireSec, Epoch: e.epoch})
 		}
 	}
 	w.curSec = nowSec
@@ -333,7 +349,7 @@ func (w *Wheel) drainSlot(l *list.List) []FireEvent {
 		l.Remove(e)
 		entry.placed = false
 		entry.elem = nil
-		fired = append(fired, FireEvent{ID: entry.id, Gen: entry.gen, FireTime: entry.expireSec})
+		fired = append(fired, FireEvent{ID: entry.id, Gen: entry.gen, FireTime: entry.expireSec, Epoch: entry.epoch})
 		e = next
 	}
 	return fired

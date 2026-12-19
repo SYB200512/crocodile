@@ -1034,11 +1034,30 @@ type cacheSchedule2 struct {
 
 	// runFunc 执行触发事件的函数，默认调用 task.StartRun；测试可注入。
 	runFunc func(t *task2, trigger define.Trigger)
+
+	// own etcd 模式下的分片所有权管理器；nil 表示静态模式。
+	own *ownershipManager
+}
+
+// stopAllTasksForShutdown 在 Shutdown 前安全地删除所有缓存任务并取消其运行上下文。
+func (s *cacheSchedule2) stopAllTasksForShutdown() {
+	s.Lock()
+	ids := make([]string, 0, len(s.ts))
+	for id := range s.ts {
+		ids = append(ids, id)
+	}
+	s.Unlock()
+	for _, id := range ids {
+		s.deletetask(id)
+	}
 }
 
 // isOwnedShard 判断 taskID 对应的逻辑 Shard 是否由当前 Master 负责。
 // 未启用分片（sharder 为 nil）时返回 true，表示加载全部任务。
 func (s *cacheSchedule2) isOwnedShard(taskID string) bool {
+	if s.own != nil {
+		return s.own.isOwnedShard(taskID)
+	}
 	if s.sharder == nil {
 		return true
 	}
@@ -1049,6 +1068,12 @@ func (s *cacheSchedule2) isOwnedShard(taskID string) bool {
 // 初始化任务缓存，从数据库中获取已存在的任务
 // 返回值为error类型，如果初始化成功，返回nil，否则返回错误信息
 func Init2() error {
+	if config.CoreConf.Schedule.Etcd.Enable {
+		if err := validateEtcdConfig(); err != nil {
+			log.Error("invalid etcd config", zap.Error(err))
+			return err
+		}
+	}
 	// 连接redis数据库，用于存储任务状态
 	client := redis.NewClient(&redis.Options{
 		Addr:     config.CoreConf.Server.Redis.Addr,
@@ -1061,12 +1086,16 @@ func Init2() error {
 		return err
 	}
 
-	// 初始化逻辑分片器：根据静态节点配置建立 Master 一致性哈希环。
-	// 未配置 nodeid（且无节点列表）时返回 nil，表示单节点/不分片模式。
-	sharder, err := buildSharder()
-	if err != nil {
-		log.Error("build sharder failed", zap.Error(err))
-		return err
+	var sharder *shard.Sharder
+	if !config.CoreConf.Schedule.Etcd.Enable {
+		// 初始化逻辑分片器：根据静态节点配置建立 Master 一致性哈希环。
+		// 未配置 nodeid（且无节点列表）时返回 nil，表示单节点/不分片模式。
+		var serr error
+		sharder, serr = buildSharder()
+		if serr != nil {
+			log.Error("build sharder failed", zap.Error(serr))
+			return serr
+		}
 	}
 
 	//任务缓存管理器，用于存储任务状态，其实就是一个map，key为任务ID，value为任务结构体
@@ -1089,8 +1118,6 @@ func Init2() error {
 	// 启动内部执行池、时间轮和触发事件消费协程
 	Cron2.pool.Start()
 	Cron2.tw.Start()
-	Cron2.wg.Add(1)
-	go Cron2.consumeFire()
 
 	// 设置查询超时时间
 	ctx, cancel := context.WithTimeout(context.Background(),
@@ -1106,6 +1133,18 @@ func Init2() error {
 		log.Debug("Crocodile is Not Install")
 		return nil
 	}
+	if config.CoreConf.Schedule.Etcd.Enable {
+		// 先初始化 own，再启动 Fire 消费协程，避免并发读写 s.own。
+		if err := Cron2.startEtcdMode(); err != nil {
+			log.Error("start etcd mode failed", zap.Error(err))
+			return err
+		}
+		Cron2.wg.Add(1)
+		go Cron2.consumeFire()
+		return nil
+	}
+	Cron2.wg.Add(1)
+	go Cron2.consumeFire()
 	//从数据库中获取已存在的任务
 	eps, _, err := model.GetTasks(ctx, 0, 0, "", "", "")
 	if err != nil {
@@ -1244,7 +1283,12 @@ func (s *cacheSchedule2) schedule(t *task2) {
 		return
 	}
 	next := t.expr.Next(time.Now())
-	g := s.tw.Add(t.id, next)
+	var g uint64
+	if s.own != nil {
+		g = s.tw.AddWithEpoch(t.id, next, s.own.currentEpochForTask(t.id))
+	} else {
+		g = s.tw.Add(t.id, next)
+	}
 	t.Lock()
 	t.gen = g
 	t.Unlock()
@@ -1256,7 +1300,7 @@ func (s *cacheSchedule2) consumeFire() {
 	for {
 		select {
 		case ev := <-s.tw.Fire():
-			s.handleFire(ev)
+			s.dispatchFire(ev)
 		case <-s.stopCh:
 			// 排空已产生的事件后退出
 			s.drainFireEvents()
@@ -1265,12 +1309,20 @@ func (s *cacheSchedule2) consumeFire() {
 	}
 }
 
+func (s *cacheSchedule2) dispatchFire(ev wheel.FireEvent) {
+	if s.own != nil {
+		s.own.postFire(ev)
+		return
+	}
+	s.handleFire(ev)
+}
+
 // drainFireEvents 排空 Fire Channel 中已产生但尚未处理的事件。
 func (s *cacheSchedule2) drainFireEvents() {
 	for {
 		select {
 		case ev := <-s.tw.Fire():
-			s.handleFire(ev)
+			s.dispatchFire(ev)
 		default:
 			return
 		}
@@ -1279,6 +1331,10 @@ func (s *cacheSchedule2) drainFireEvents() {
 
 // handleFire 处理到期事件：校验版本 → 先重排下一次触发 → 再阻塞提交本次执行。
 func (s *cacheSchedule2) handleFire(ev wheel.FireEvent) {
+	if s.own != nil && !s.own.fireValid(ev) {
+		log.Debug("fire event rejected by ownership check", zap.String("taskid", ev.ID), zap.Uint64("epoch", ev.Epoch))
+		return
+	}
 	t, exist := s.gettask(ev.ID)
 	if !exist {
 		log.Debug("fire task not exist, maybe deleted", zap.String("taskid", ev.ID))
@@ -1314,6 +1370,9 @@ func (s *cacheSchedule2) handleFire(ev wheel.FireEvent) {
 // 最后停止 Worker Pool 并排空已接收任务。可重复调用（幂等）。
 func (s *cacheSchedule2) Shutdown() {
 	s.stopOnce.Do(func() {
+		if s.own != nil {
+			s.own.shutdown()
+		}
 		if s.tw != nil {
 			s.tw.Stop()
 		}

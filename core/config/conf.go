@@ -86,6 +86,17 @@ type Schedule struct {
 	ShardCount int
 	// NodeVirtuals 每个 Master 在一致性哈希环上的虚拟节点数量，0 取默认 1000，负数报错
 	NodeVirtuals int
+	// Etcd etcd 集群配置，启用后使用动态成员发现与分片选主
+	Etcd Etcd
+}
+
+// Etcd etcd 配置
+type Etcd struct {
+	Enable      bool
+	Endpoints   []string
+	DialTimeout duration
+	LeaseTTL    duration
+	KeyPrefix   string
 }
 
 // Client crocodile client config

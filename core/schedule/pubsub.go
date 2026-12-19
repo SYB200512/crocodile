@@ -47,7 +47,17 @@ func RecvEvent() {
 	sub := Cron2.redis.Subscribe(pubsubChannel)
 	for msg := range sub.Channel() {
 		log.Debug("recv event", zap.String("data", msg.Payload))
-		// 异步处理事件
+		// etcd 模式下只接收、解析并转发给 Ownership Manager，不直接修改任何状态。
+		if Cron2.own != nil {
+			var subdata EventData
+			if err := json.Unmarshal([]byte(msg.Payload), &subdata); err != nil {
+				log.Error("json.Unmarshal event data failed", zap.Error(err))
+				continue
+			}
+			Cron2.own.postPubSub(subdata)
+			continue
+		}
+		// 静态模式保持第三阶段行为（异步处理）。
 		go dealEvent([]byte(msg.Payload))
 	}
 }
@@ -67,6 +77,10 @@ func dealEvent(data []byte) {
 		log.Error("json.Unmarshal event data failed", zap.Error(err))
 		return
 	}
+	dealEventParsed(subdata)
+}
+
+func dealEventParsed(subdata EventData) {
 	switch subdata.TE {
 	case AddEvent:
 		fallthrough

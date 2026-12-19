@@ -63,6 +63,14 @@ shardcount = 256
 # 每个 Master 在一致性哈希环上的虚拟节点数量（0 取默认 1000）
 nodevirtuals = 1000
 
+[schedule.etcd]
+# 是否启用 etcd 动态成员发现与分片选主；false 时保持静态分片行为
+enable = false
+endpoints = ["127.0.0.1:2379"]
+dialtimeout = "5s"
+leasettl = "10s"
+keyprefix = "/crocodile"
+
 # 消息通知配置
 [notify]
 # 邮箱

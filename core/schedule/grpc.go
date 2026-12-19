@@ -435,13 +435,7 @@ func DealRPCErr(err error) error {
 // 说明：根据运行模式，关闭所有运行中的任务和grpc连接
 func DoStopConn(mode define.RunMode) {
 	if mode == define.Server {
-		for id, t := range Cron2.ts {
-			// sch.running = false
-			Cron2.deletetask(id)
-			if t.ctxcancel != nil {
-				t.ctxcancel()
-			}
-		}
+		Cron2.stopAllTasksForShutdown()
 		Cron2.Shutdown()
 	}
 
