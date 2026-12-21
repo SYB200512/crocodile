@@ -21,6 +21,8 @@ import (
 	"github.com/labulaka521/crocodile/common/utils"
 	"github.com/labulaka521/crocodile/core/alarm"
 	"github.com/labulaka521/crocodile/core/config"
+	"github.com/labulaka521/crocodile/core/execution"
+	"github.com/labulaka521/crocodile/core/metrics"
 	"github.com/labulaka521/crocodile/core/model"
 	pb "github.com/labulaka521/crocodile/core/proto"
 	"github.com/labulaka521/crocodile/core/schedule/pool"
@@ -603,10 +605,75 @@ func (t *task2) islock() (bool, error) {
 	return true, nil
 }
 
-// RunTask start run task
-// 启动任务的运行
-// 返回值为error类型，如果启动成功，返回nil，否则返回错误信息
+// firePlanTimeMs 返回本次 Fire 事件对应的计划时间（毫秒）。
+// FireEvent.FireTime 表示计划执行的整秒时间，因此必须按秒 *1000 换算，
+// 保证与正常触发路径产生完全一致的 auto 幂等键。
+func firePlanTimeMs(ev wheel.FireEvent) int64 {
+	return ev.FireTime * 1000
+}
+
+type executionPathDecision struct {
+	useNew bool
+	paused bool
+	path   string
+	reason string
+}
+
+// decideTaskExecutionPath 是 P7 灰度路径判定唯一入口：先应用入口暂停闸门，
+// 再在显式旧路径开关下按任务是否已有新 Root 固定路径；判定失败 fail-closed。
+func decideTaskExecutionPath(ctx context.Context, taskID string) (executionPathDecision, error) {
+	if config.CoreConf == nil {
+		return executionPathDecision{useNew: true, path: "new", reason: "config_nil"}, nil
+	}
+	sched := config.CoreConf.Schedule
+	if sched.DisableNewExecution {
+		return executionPathDecision{paused: true, path: "paused", reason: "disable_new_execution"}, nil
+	}
+	if !sched.LegacyExecutionPath {
+		return executionPathDecision{useNew: true, path: "new", reason: "legacy_off"}, nil
+	}
+	hasRoots, err := execution.TaskHasExecutionRoots(ctx, taskID)
+	if err != nil {
+		return executionPathDecision{}, err
+	}
+	if hasRoots {
+		return executionPathDecision{useNew: true, path: "new", reason: "task_history"}, nil
+	}
+	return executionPathDecision{useNew: false, path: "legacy", reason: "legacy_on"}, nil
+}
+
+// StartRun 是兼容入口：非定时触发（手动/重试/补偿/子任务）不携带计划时间。
 func (t *task2) StartRun(trigger define.Trigger) {
+	t.StartRunAt(trigger, 0)
+}
+
+// StartRunAt 按本次触发对应的计划时间启动任务。planTimeMs 仅对 Auto 触发有语义，
+// 由调用方（handleFire）从 FireEvent.FireTime 显式传入，不再通过 task2 共享字段传递，
+// 避免同一任务连续两次事件同时滞留在执行池队列时互相覆盖计划时间。
+func (t *task2) StartRunAt(trigger define.Trigger, planTimeMs int64) {
+	decisionCtx, decisionCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	decision, err := decideTaskExecutionPath(decisionCtx, t.id)
+	decisionCancel()
+	if err != nil {
+		log.Error("resolve task execution path failed; skip scheduling",
+			zap.String("taskid", t.id), zap.Error(err))
+		return
+	}
+	if decision.paused {
+		metrics.ExecutionIngressPaused.Inc()
+		log.Warn("new execution ingress paused by schedule.disablenewexecution",
+			zap.String("taskid", t.id), zap.String("trigger", string(trigger)))
+		return
+	}
+	metrics.ExecutionPathDecision.WithLabelValues(decision.path, decision.reason).Inc()
+	if decision.useNew {
+		if decision.reason == "task_history" {
+			log.Info("task has new execution roots; keep new execution path fixed",
+				zap.String("taskid", t.id))
+		}
+		t.runTaskViaExecution(trigger, "", planTimeMs)
+		return
+	}
 	//lockid：根据任务id生成运行锁的key
 	lockid := "task:runlock:" + t.id
 	//判断当前任务redis分布式锁是否有锁：即是否正在运行中
@@ -1035,8 +1102,26 @@ type cacheSchedule2 struct {
 	// runFunc 执行触发事件的函数，默认调用 task.StartRun；测试可注入。
 	runFunc func(t *task2, trigger define.Trigger)
 
+	// newExecutor 构造执行器，默认 NewMasterExecutor；测试可注入以复用真实
+	// 执行状态机而不依赖外部 Worker 进程。
+	newExecutor func() *MasterExecutor
+
+	// misfireRunFunc 补跑执行入口，默认走 RunAutoRoot；测试可注入。
+	misfireRunFunc func(ctx context.Context, taskID string, planTimeMs int64) (*execution.RootExecution, error)
+
+	// mf 停机恢复（Misfire）补跑引擎；未启用时为 nil。
+	mf *misfireEngine
+
 	// own etcd 模式下的分片所有权管理器；nil 表示静态模式。
 	own *ownershipManager
+}
+
+// newMasterExecutor 返回执行器实例，未注入时使用生产默认实现。
+func (s *cacheSchedule2) newMasterExecutor() *MasterExecutor {
+	if s != nil && s.newExecutor != nil {
+		return s.newExecutor()
+	}
+	return NewMasterExecutor()
 }
 
 // stopAllTasksForShutdown 在 Shutdown 前安全地删除所有缓存任务并取消其运行上下文。
@@ -1115,6 +1200,10 @@ func Init2() error {
 	Cron2.tw.SetClockJumpHandler(func(steps int64) {
 		log.Warn("schedule clock jump forward", zap.Int64("steps", steps))
 	})
+	// 时间轮触发延迟观测：计划整秒 → 实际写入触发通道（不含通道积压与执行排队）。
+	Cron2.tw.SetEmitObserver(func(_ wheel.FireEvent, lag time.Duration) {
+		metrics.ScheduleTriggerLag.Observe(lag.Seconds())
+	})
 	// 启动内部执行池、时间轮和触发事件消费协程
 	Cron2.pool.Start()
 	Cron2.tw.Start()
@@ -1141,6 +1230,8 @@ func Init2() error {
 		}
 		Cron2.wg.Add(1)
 		go Cron2.consumeFire()
+		// 停机恢复补跑：在 Fire 消费协程之后启动，避免与正常调度争抢初始化。
+		Cron2.startMisfireRecovery()
 		return nil
 	}
 	Cron2.wg.Add(1)
@@ -1165,6 +1256,8 @@ func Init2() error {
 
 	//异步接收事件，用于更新任务状态
 	go RecvEvent()
+	// 停机恢复补跑：全部任务加载完成后启动，启动延迟之后再开始扫描。
+	Cron2.startMisfireRecovery()
 	log.Info("init task success", zap.Int("Total", len(eps)), zap.Int("Owned", loaded), zap.String("nodeID", Cron2.nodeID))
 	return nil
 }
@@ -1330,7 +1423,14 @@ func (s *cacheSchedule2) drainFireEvents() {
 }
 
 // handleFire 处理到期事件：校验版本 → 先重排下一次触发 → 再阻塞提交本次执行。
+//
+// 计划时间 planTimeMs 由本次 FireEvent 显式换算后捕获进执行闭包，不再写入
+// task2 共享字段：同一任务的两次事件可能同时滞留在执行池队列中，共享字段会
+// 被后一次覆盖，导致前一次拿到错误的计划时间（或退化为 startMs），
+// 进而使 auto 幂等键与 cron 计划时刻不一致。
 func (s *cacheSchedule2) handleFire(ev wheel.FireEvent) {
+	dispatchStart := time.Now()
+	fireTime := time.Unix(ev.FireTime, 0)
 	if s.own != nil && !s.own.fireValid(ev) {
 		log.Debug("fire event rejected by ownership check", zap.String("taskid", ev.ID), zap.Uint64("epoch", ev.Epoch))
 		return
@@ -1356,20 +1456,27 @@ func (s *cacheSchedule2) handleFire(ev wheel.FireEvent) {
 		log.Error("schedule pool is nil", zap.String("taskid", ev.ID))
 		return
 	}
+	planTimeMs := firePlanTimeMs(ev)
 	// 阻塞提交，保证本次到期任务不因队列满而静默丢失
 	s.pool.Submit(func() {
+		start := time.Now()
+		metrics.ScheduleWorkerQueueWait.Observe(start.Sub(dispatchStart).Seconds())
+		metrics.ScheduleE2ELag.Observe(start.Sub(fireTime).Seconds())
 		if s.runFunc != nil {
 			s.runFunc(t, define.Auto)
 		} else {
-			t.StartRun(define.Auto)
+			t.StartRunAt(define.Auto, planTimeMs)
 		}
 	})
+	metrics.ScheduleDispatchWait.Observe(time.Since(dispatchStart).Seconds())
 }
 
 // Shutdown 停止调度核心：先停止时间轮产生新事件，再排空 Fire Channel，
 // 最后停止 Worker Pool 并排空已接收任务。可重复调用（幂等）。
 func (s *cacheSchedule2) Shutdown() {
 	s.stopOnce.Do(func() {
+		// 先停止补跑引擎（取消在途补跑并等待 Worker 退出），避免停机期间继续创建 Root。
+		s.stopMisfireRecovery()
 		if s.own != nil {
 			s.own.shutdown()
 		}

@@ -1,0 +1,92 @@
+groups:
+  - name: crocodile-execution-p6
+    rules:
+      - alert: CrocodileUnknownRootStuck
+        expr: crocodile_long_unknown_count{entity="root"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unknown Root has not converged for a long time"
+          description: "Check reconciliation, QueryNodeExecution and manual retry/compensate handling."
+
+      - alert: CrocodileUnknownNodeStuck
+        expr: crocodile_long_unknown_count{entity="node"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unknown Node has not converged for a long time"
+          description: "Task may have produced external side effects; do not blindly redispatch."
+
+      - alert: CrocodileFenceActivationFailing
+        expr: increase(crocodile_fence_token_activate_failure_total[5m]) > 3
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Fence Token activation keeps failing"
+          description: "Master cannot activate MySQL shard fence; ownership acquisition is failing."
+
+      - alert: CrocodileShardOwnershipFrequentLoss
+        expr: increase(crocodile_shard_ownership_lost_total[10m]) > 3
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shard ownership is lost frequently"
+          description: "Check etcd stability, lease TTL and Master network connectivity."
+
+      - alert: CrocodileResultSpoolBacklog
+        expr: crocodile_worker_result_spool_pending > 100 and crocodile_worker_result_spool_oldest_age_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Worker Result Spool keeps accumulating"
+          description: "FinishNode write-back is failing or MySQL is unreachable."
+
+      - alert: CrocodileResultSpoolDeadLetters
+        expr: crocodile_worker_result_spool_dead_letters > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Worker Result Spool has dead-letter records"
+          description: "Inspect spool files by RootExecutionID/NodeExecutionID; never delete unknown results silently."
+
+      - alert: CrocodileWorkerLeaseExpiredBurst
+        expr: increase(crocodile_worker_lease_expired_total[5m]) > 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Many Worker leases expired"
+          description: "Check Worker process health and MySQL connectivity."
+
+      - alert: CrocodileRecoveryScanFailing
+        expr: increase(crocodile_recovery_scan_failed_total[10m]) > 3
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Recovery scan keeps failing"
+          description: "Check MySQL primary availability and recovery logs."
+
+      - alert: CrocodileRecoveryQueueBacklog
+        expr: crocodile_recovery_queue_backlog > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Recovery queue backlog is large"
+          description: "Non-terminal Roots are accumulating faster than recovery can process."
+
+      - alert: CrocodileMySQLPrimaryUnavailable
+        expr: crocodile_mysql_primary_available == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MySQL primary is not writable"
+          description: "Execution ledger writes, fence activation and recovery cannot proceed."

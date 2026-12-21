@@ -725,6 +725,7 @@ func TestOwnershipDynamicMembershipSharding(t *testing.T) {
 	cfg2 := ownConfig{
 		nodeID: "node-2", instanceID: "inst-2", shardCount: 256, nodeVirtuals: 100,
 		source: src, resignTimeout: 200 * time.Millisecond,
+		fenceRepo:    newFakeFenceRepo(),
 		coordFactory: func() (cluster.Coordinator, error) { return cl.newCoordinator(), nil },
 	}
 	m2 := newOwnershipManager(s2, cfg2, c2, snap)

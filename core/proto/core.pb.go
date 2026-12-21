@@ -55,6 +55,16 @@ type TaskReq struct {
 	TaskId   string `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`        // 任务 ID
 	TaskType int32  `protobuf:"varint,2,opt,name=task_type,json=taskType,proto3" json:"task_type,omitempty"` // 任务类型（shell/python/http...）
 	TaskData []byte `protobuf:"bytes,3,opt,name=task_data,json=taskData,proto3" json:"task_data,omitempty"`  // 执行参数（通常是 JSON 序列化后的字节）
+	// 第五阶段共享执行身份（设计 13.5，字段编号 4-12）
+	RootExecutionId string `protobuf:"bytes,4,opt,name=root_execution_id,json=rootExecutionId,proto3" json:"root_execution_id,omitempty"`
+	NodeExecutionId string `protobuf:"bytes,5,opt,name=node_execution_id,json=nodeExecutionId,proto3" json:"node_execution_id,omitempty"`
+	NodePath        string `protobuf:"bytes,6,opt,name=node_path,json=nodePath,proto3" json:"node_path,omitempty"`
+	SnapshotId      string `protobuf:"bytes,7,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	ShardId         int32  `protobuf:"varint,8,opt,name=shard_id,json=shardId,proto3" json:"shard_id,omitempty"`
+	FencingToken    uint64 `protobuf:"varint,9,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	DispatchAttempt uint32 `protobuf:"varint,10,opt,name=dispatch_attempt,json=dispatchAttempt,proto3" json:"dispatch_attempt,omitempty"`
+	TriggerType     string `protobuf:"bytes,11,opt,name=trigger_type,json=triggerType,proto3" json:"trigger_type,omitempty"`
+	PlanTimeMs      int64  `protobuf:"varint,12,opt,name=plan_time_ms,json=planTimeMs,proto3" json:"plan_time_ms,omitempty"`
 	// 以下三个是 protoc-gen-go 生成的内部字段，业务代码不要使用
 	XXX_NoUnkeyedLiteral struct{} `json:"-"` // 检测结构体字面量是否漏字段（编译期辅助）
 	XXX_unrecognized     []byte   `json:"-"` // 保存未识别字段，保证新旧版本兼容
@@ -115,11 +125,82 @@ func (m *TaskReq) GetTaskData() []byte {
 	return nil
 }
 
+func (m *TaskReq) GetRootExecutionId() string {
+	if m != nil {
+		return m.RootExecutionId
+	}
+	return ""
+}
+
+func (m *TaskReq) GetNodeExecutionId() string {
+	if m != nil {
+		return m.NodeExecutionId
+	}
+	return ""
+}
+
+func (m *TaskReq) GetNodePath() string {
+	if m != nil {
+		return m.NodePath
+	}
+	return ""
+}
+
+func (m *TaskReq) GetSnapshotId() string {
+	if m != nil {
+		return m.SnapshotId
+	}
+	return ""
+}
+
+func (m *TaskReq) GetShardId() int32 {
+	if m != nil {
+		return m.ShardId
+	}
+	return 0
+}
+
+func (m *TaskReq) GetFencingToken() uint64 {
+	if m != nil {
+		return m.FencingToken
+	}
+	return 0
+}
+
+func (m *TaskReq) GetDispatchAttempt() uint32 {
+	if m != nil {
+		return m.DispatchAttempt
+	}
+	return 0
+}
+
+func (m *TaskReq) GetTriggerType() string {
+	if m != nil {
+		return m.TriggerType
+	}
+	return ""
+}
+
+func (m *TaskReq) GetPlanTimeMs() int64 {
+	if m != nil {
+		return m.PlanTimeMs
+	}
+	return 0
+}
+
 // TaskResp 是任务执行输出的一块内容。
 // RunTask 是“服务端流”，worker 会分多次 Send，server 端循环 Recv 直到 io.EOF。
 // 注意字段编号是 3：1、2 留给了旧版 TaskRespOld 的 code/err_msg，用来保持线格式兼容。
 type TaskResp struct {
 	Resp                 []byte   `protobuf:"bytes,3,opt,name=resp,proto3" json:"resp,omitempty"` // 一块输出内容（stdout/stderr）
+	RootExecutionId      string   `protobuf:"bytes,2,opt,name=root_execution_id,json=rootExecutionId,proto3" json:"root_execution_id,omitempty"`
+	NodeExecutionId      string   `protobuf:"bytes,10,opt,name=node_execution_id,json=nodeExecutionId,proto3" json:"node_execution_id,omitempty"` // 设计 13.5 为 3，与既有 resp=3 冲突，改用 10
+	Phase                string   `protobuf:"bytes,4,opt,name=phase,proto3" json:"phase,omitempty"`                                           // accepted/running/output/finished/rejected
+	Status               string   `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`                                         // 第 11 节 Node 状态
+	ExitCode             int32    `protobuf:"varint,6,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	WorkerRunId          string   `protobuf:"bytes,7,opt,name=worker_run_id,json=workerRunId,proto3" json:"worker_run_id,omitempty"`
+	DispatchAttempt      uint32   `protobuf:"varint,8,opt,name=dispatch_attempt,json=dispatchAttempt,proto3" json:"dispatch_attempt,omitempty"`
+	Message              string   `protobuf:"bytes,9,opt,name=message,proto3" json:"message,omitempty"`
 	XXX_NoUnkeyedLiteral struct{} `json:"-"`
 	XXX_unrecognized     []byte   `json:"-"`
 	XXX_sizecache        int32    `json:"-"`
@@ -155,6 +236,62 @@ func (m *TaskResp) GetResp() []byte {
 		return m.Resp
 	}
 	return nil
+}
+
+func (m *TaskResp) GetRootExecutionId() string {
+	if m != nil {
+		return m.RootExecutionId
+	}
+	return ""
+}
+
+func (m *TaskResp) GetNodeExecutionId() string {
+	if m != nil {
+		return m.NodeExecutionId
+	}
+	return ""
+}
+
+func (m *TaskResp) GetPhase() string {
+	if m != nil {
+		return m.Phase
+	}
+	return ""
+}
+
+func (m *TaskResp) GetStatus() string {
+	if m != nil {
+		return m.Status
+	}
+	return ""
+}
+
+func (m *TaskResp) GetExitCode() int32 {
+	if m != nil {
+		return m.ExitCode
+	}
+	return 0
+}
+
+func (m *TaskResp) GetWorkerRunId() string {
+	if m != nil {
+		return m.WorkerRunId
+	}
+	return ""
+}
+
+func (m *TaskResp) GetDispatchAttempt() uint32 {
+	if m != nil {
+		return m.DispatchAttempt
+	}
+	return 0
+}
+
+func (m *TaskResp) GetMessage() string {
+	if m != nil {
+		return m.Message
+	}
+	return ""
 }
 
 // TaskRespOld 是旧版的任务响应格式，当前代码已不再使用。
@@ -212,6 +349,254 @@ func (m *TaskRespOld) GetRespData() []byte {
 		return m.RespData
 	}
 	return nil
+}
+
+// NodeQueryReq 查询 Worker 共享执行台账中的权威节点执行状态。
+type NodeQueryReq struct {
+	NodeExecutionId      string   `protobuf:"bytes,1,opt,name=node_execution_id,json=nodeExecutionId,proto3" json:"node_execution_id,omitempty"`
+	RootExecutionId      string   `protobuf:"bytes,2,opt,name=root_execution_id,json=rootExecutionId,proto3" json:"root_execution_id,omitempty"`
+	FencingToken         uint64   `protobuf:"varint,3,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *NodeQueryReq) Reset()         { *m = NodeQueryReq{} }
+func (m *NodeQueryReq) String() string { return proto.CompactTextString(m) }
+func (*NodeQueryReq) ProtoMessage()    {}
+func (*NodeQueryReq) Descriptor() ([]byte, []int) {
+	return fileDescriptor_80ea9561f1d738ba, []int{6}
+}
+
+func (m *NodeQueryReq) XXX_Unmarshal(b []byte) error {
+	return xxx_messageInfo_NodeQueryReq.Unmarshal(m, b)
+}
+func (m *NodeQueryReq) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	return xxx_messageInfo_NodeQueryReq.Marshal(b, m, deterministic)
+}
+func (m *NodeQueryReq) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_NodeQueryReq.Merge(m, src)
+}
+func (m *NodeQueryReq) XXX_Size() int {
+	return xxx_messageInfo_NodeQueryReq.Size(m)
+}
+func (m *NodeQueryReq) XXX_DiscardUnknown() {
+	xxx_messageInfo_NodeQueryReq.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_NodeQueryReq proto.InternalMessageInfo
+
+func (m *NodeQueryReq) GetNodeExecutionId() string {
+	if m != nil {
+		return m.NodeExecutionId
+	}
+	return ""
+}
+
+func (m *NodeQueryReq) GetRootExecutionId() string {
+	if m != nil {
+		return m.RootExecutionId
+	}
+	return ""
+}
+
+func (m *NodeQueryReq) GetFencingToken() uint64 {
+	if m != nil {
+		return m.FencingToken
+	}
+	return 0
+}
+
+// NodeQueryResp 返回权威持久化节点状态；status 严格使用第 11 节状态。
+type NodeQueryResp struct {
+	NodeExecutionId      string   `protobuf:"bytes,1,opt,name=node_execution_id,json=nodeExecutionId,proto3" json:"node_execution_id,omitempty"`
+	Status               string   `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	ExitCode             int32    `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	ResultSummary        string   `protobuf:"bytes,4,opt,name=result_summary,json=resultSummary,proto3" json:"result_summary,omitempty"`
+	WorkerRunId          string   `protobuf:"bytes,5,opt,name=worker_run_id,json=workerRunId,proto3" json:"worker_run_id,omitempty"`
+	Message              string   `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *NodeQueryResp) Reset()         { *m = NodeQueryResp{} }
+func (m *NodeQueryResp) String() string { return proto.CompactTextString(m) }
+func (*NodeQueryResp) ProtoMessage()    {}
+func (*NodeQueryResp) Descriptor() ([]byte, []int) {
+	return fileDescriptor_80ea9561f1d738ba, []int{7}
+}
+
+func (m *NodeQueryResp) XXX_Unmarshal(b []byte) error {
+	return xxx_messageInfo_NodeQueryResp.Unmarshal(m, b)
+}
+func (m *NodeQueryResp) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	return xxx_messageInfo_NodeQueryResp.Marshal(b, m, deterministic)
+}
+func (m *NodeQueryResp) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_NodeQueryResp.Merge(m, src)
+}
+func (m *NodeQueryResp) XXX_Size() int {
+	return xxx_messageInfo_NodeQueryResp.Size(m)
+}
+func (m *NodeQueryResp) XXX_DiscardUnknown() {
+	xxx_messageInfo_NodeQueryResp.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_NodeQueryResp proto.InternalMessageInfo
+
+func (m *NodeQueryResp) GetNodeExecutionId() string {
+	if m != nil {
+		return m.NodeExecutionId
+	}
+	return ""
+}
+
+func (m *NodeQueryResp) GetStatus() string {
+	if m != nil {
+		return m.Status
+	}
+	return ""
+}
+
+func (m *NodeQueryResp) GetExitCode() int32 {
+	if m != nil {
+		return m.ExitCode
+	}
+	return 0
+}
+
+func (m *NodeQueryResp) GetResultSummary() string {
+	if m != nil {
+		return m.ResultSummary
+	}
+	return ""
+}
+
+func (m *NodeQueryResp) GetWorkerRunId() string {
+	if m != nil {
+		return m.WorkerRunId
+	}
+	return ""
+}
+
+func (m *NodeQueryResp) GetMessage() string {
+	if m != nil {
+		return m.Message
+	}
+	return ""
+}
+
+// CancelNodeReq 由 Master 发给当前/原始 Worker 的节点取消请求。
+type CancelNodeReq struct {
+	NodeExecutionId      string   `protobuf:"bytes,1,opt,name=node_execution_id,json=nodeExecutionId,proto3" json:"node_execution_id,omitempty"`
+	RootExecutionId      string   `protobuf:"bytes,2,opt,name=root_execution_id,json=rootExecutionId,proto3" json:"root_execution_id,omitempty"`
+	FencingToken         uint64   `protobuf:"varint,3,opt,name=fencing_token,json=fencingToken,proto3" json:"fencing_token,omitempty"`
+	Reason               string   `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *CancelNodeReq) Reset()         { *m = CancelNodeReq{} }
+func (m *CancelNodeReq) String() string { return proto.CompactTextString(m) }
+func (*CancelNodeReq) ProtoMessage()    {}
+func (*CancelNodeReq) Descriptor() ([]byte, []int) {
+	return fileDescriptor_80ea9561f1d738ba, []int{8}
+}
+
+func (m *CancelNodeReq) XXX_Unmarshal(b []byte) error {
+	return xxx_messageInfo_CancelNodeReq.Unmarshal(m, b)
+}
+func (m *CancelNodeReq) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	return xxx_messageInfo_CancelNodeReq.Marshal(b, m, deterministic)
+}
+func (m *CancelNodeReq) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_CancelNodeReq.Merge(m, src)
+}
+func (m *CancelNodeReq) XXX_Size() int {
+	return xxx_messageInfo_CancelNodeReq.Size(m)
+}
+func (m *CancelNodeReq) XXX_DiscardUnknown() {
+	xxx_messageInfo_CancelNodeReq.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_CancelNodeReq proto.InternalMessageInfo
+
+func (m *CancelNodeReq) GetNodeExecutionId() string {
+	if m != nil {
+		return m.NodeExecutionId
+	}
+	return ""
+}
+
+func (m *CancelNodeReq) GetRootExecutionId() string {
+	if m != nil {
+		return m.RootExecutionId
+	}
+	return ""
+}
+
+func (m *CancelNodeReq) GetFencingToken() uint64 {
+	if m != nil {
+		return m.FencingToken
+	}
+	return 0
+}
+
+func (m *CancelNodeReq) GetReason() string {
+	if m != nil {
+		return m.Reason
+	}
+	return ""
+}
+
+// CancelNodeResp 返回取消后的权威状态或稳定原因。
+type CancelNodeResp struct {
+	Status               string   `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
+	Message              string   `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	XXX_NoUnkeyedLiteral struct{} `json:"-"`
+	XXX_unrecognized     []byte   `json:"-"`
+	XXX_sizecache        int32    `json:"-"`
+}
+
+func (m *CancelNodeResp) Reset()         { *m = CancelNodeResp{} }
+func (m *CancelNodeResp) String() string { return proto.CompactTextString(m) }
+func (*CancelNodeResp) ProtoMessage()    {}
+func (*CancelNodeResp) Descriptor() ([]byte, []int) {
+	return fileDescriptor_80ea9561f1d738ba, []int{9}
+}
+
+func (m *CancelNodeResp) XXX_Unmarshal(b []byte) error {
+	return xxx_messageInfo_CancelNodeResp.Unmarshal(m, b)
+}
+func (m *CancelNodeResp) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	return xxx_messageInfo_CancelNodeResp.Marshal(b, m, deterministic)
+}
+func (m *CancelNodeResp) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_CancelNodeResp.Merge(m, src)
+}
+func (m *CancelNodeResp) XXX_Size() int {
+	return xxx_messageInfo_CancelNodeResp.Size(m)
+}
+func (m *CancelNodeResp) XXX_DiscardUnknown() {
+	xxx_messageInfo_CancelNodeResp.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_CancelNodeResp proto.InternalMessageInfo
+
+func (m *CancelNodeResp) GetStatus() string {
+	if m != nil {
+		return m.Status
+	}
+	return ""
+}
+
+func (m *CancelNodeResp) GetMessage() string {
+	if m != nil {
+		return m.Message
+	}
+	return ""
 }
 
 // RegistryReq 是 worker 注册时上报的元信息（client 启动或重连时发送）。
@@ -392,6 +777,10 @@ func init() {
 	proto.RegisterType((*TaskReq)(nil), "crocodile.task.TaskReq")
 	proto.RegisterType((*TaskResp)(nil), "crocodile.task.TaskResp")
 	proto.RegisterType((*TaskRespOld)(nil), "crocodile.task.TaskRespOld")
+	proto.RegisterType((*NodeQueryReq)(nil), "crocodile.task.NodeQueryReq")
+	proto.RegisterType((*NodeQueryResp)(nil), "crocodile.task.NodeQueryResp")
+	proto.RegisterType((*CancelNodeReq)(nil), "crocodile.task.CancelNodeReq")
+	proto.RegisterType((*CancelNodeResp)(nil), "crocodile.task.CancelNodeResp")
 	proto.RegisterType((*RegistryReq)(nil), "crocodile.task.RegistryReq")
 	proto.RegisterType((*HeartbeatReq)(nil), "crocodile.task.HeartbeatReq")
 	proto.RegisterType((*Empty)(nil), "crocodile.task.Empty")
@@ -403,34 +792,60 @@ func init() { proto.RegisterFile("core/proto/core.proto", fileDescriptor_80ea956
 // fileDescriptor 是 core.proto 编译后 gzip 压缩的 FileDescriptorProto。
 // 运行时用它做反射、生成描述信息；内容是二进制，不要手工修改。
 var fileDescriptor_80ea9561f1d738ba = []byte{
-	// 419 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x74, 0x52, 0xc1, 0x6e, 0xd3, 0x40,
-	0x10, 0xc5, 0x49, 0x6c, 0xc7, 0x13, 0xab, 0x87, 0x95, 0x4a, 0x57, 0x69, 0x85, 0x82, 0x4f, 0x39,
-	0xa5, 0xa8, 0xdc, 0xe1, 0xd2, 0xa2, 0x70, 0x40, 0x48, 0x4b, 0x25, 0x2e, 0x48, 0xd1, 0x26, 0x1e,
-	0xb9, 0x56, 0x1a, 0xef, 0xb2, 0xbb, 0x01, 0xe5, 0x37, 0xf8, 0x17, 0xfe, 0x0f, 0xcd, 0xd8, 0x09,
-	0x6d, 0x94, 0xde, 0x66, 0xde, 0x1b, 0xcf, 0x7b, 0xf3, 0xbc, 0x70, 0xbe, 0x32, 0x0e, 0xaf, 0xad,
-	0x33, 0xc1, 0x5c, 0x53, 0x39, 0xe3, 0x52, 0x9c, 0xad, 0x9c, 0x59, 0x99, 0xb2, 0x7e, 0xc4, 0x59,
-	0xd0, 0x7e, 0x5d, 0xfc, 0x80, 0xf4, 0x5e, 0xfb, 0xb5, 0xc2, 0x9f, 0xe2, 0x02, 0x52, 0x82, 0x16,
-	0x75, 0x29, 0xa3, 0x49, 0x34, 0xcd, 0x54, 0x42, 0xed, 0xe7, 0x52, 0x5c, 0x42, 0xc6, 0x44, 0xd8,
-	0x59, 0x94, 0xbd, 0x49, 0x34, 0x8d, 0xd5, 0x90, 0x80, 0xfb, 0x9d, 0xc5, 0x03, 0x59, 0xea, 0xa0,
-	0x65, 0x7f, 0x12, 0x4d, 0xf3, 0x96, 0xbc, 0xd5, 0x41, 0x17, 0x6f, 0x60, 0xd8, 0x6e, 0xf7, 0x56,
-	0x08, 0x18, 0x38, 0xf4, 0xb6, 0x9b, 0xe1, 0xba, 0xf8, 0x0e, 0xa3, 0x3d, 0xff, 0xf5, 0xb1, 0xa4,
-	0x91, 0x95, 0x29, 0x91, 0xe5, 0x63, 0xc5, 0x35, 0xb9, 0x42, 0xe7, 0x16, 0x1b, 0x5f, 0xb1, 0x74,
-	0xae, 0x12, 0x74, 0xee, 0x8b, 0xaf, 0x48, 0x98, 0x76, 0x3c, 0x13, 0x26, 0x80, 0x85, 0xff, 0x46,
-	0x30, 0x52, 0x58, 0xd5, 0x3e, 0xb8, 0x1d, 0xdd, 0x76, 0x06, 0xbd, 0xda, 0x76, 0x67, 0xf5, 0x6a,
-	0x36, 0x63, 0x8d, 0x0b, 0xdd, 0x35, 0x5c, 0x8b, 0xd7, 0x90, 0xfc, 0xc6, 0xba, 0x7a, 0x08, 0xbc,
-	0x2d, 0x56, 0x5d, 0x27, 0xc6, 0x30, 0x7c, 0x30, 0x3e, 0x34, 0x7a, 0x83, 0x72, 0xc0, 0x1b, 0x0e,
-	0xbd, 0x90, 0x90, 0xfe, 0x42, 0xe7, 0x6b, 0xd3, 0xc8, 0x98, 0xa9, 0x7d, 0x2b, 0xae, 0x20, 0xa3,
-	0xa9, 0xca, 0x99, 0xad, 0x95, 0x09, 0x73, 0xff, 0x01, 0xd2, 0x72, 0xb8, 0xd1, 0x6e, 0x2d, 0xd3,
-	0x36, 0xea, 0xb6, 0x2b, 0xee, 0x20, 0x9f, 0xa3, 0x76, 0x61, 0x89, 0x3a, 0x90, 0xef, 0x53, 0x3e,
-	0xdf, 0x42, 0xee, 0xb6, 0x4d, 0x53, 0x37, 0xd5, 0x82, 0x82, 0x96, 0xfd, 0x49, 0x7f, 0x9a, 0xa9,
-	0x51, 0x87, 0x51, 0x9e, 0x45, 0x0a, 0xf1, 0xdd, 0xc6, 0x86, 0xdd, 0xcd, 0x27, 0x18, 0x10, 0x20,
-	0x3e, 0x40, 0xaa, 0xb6, 0x0d, 0x97, 0x17, 0xb3, 0xe7, 0x4f, 0x60, 0xd6, 0xfd, 0xff, 0xb1, 0x3c,
-	0x4d, 0x78, 0xfb, 0x2e, 0xba, 0xf9, 0x13, 0x41, 0x76, 0x30, 0x26, 0x6e, 0x21, 0xdf, 0x87, 0x3b,
-	0x37, 0x3e, 0x88, 0xcb, 0xe3, 0x2f, 0x9f, 0x44, 0x3f, 0x3e, 0x3f, 0x26, 0xd9, 0x59, 0xf1, 0x4a,
-	0x7c, 0x84, 0xe4, 0x1b, 0x36, 0xe5, 0x7c, 0x29, 0xae, 0x8e, 0x47, 0x9e, 0x66, 0xf0, 0xe2, 0x82,
-	0x65, 0xc2, 0x4f, 0xfa, 0xfd, 0xbf, 0x00, 0x00, 0x00, 0xff, 0xff, 0x8a, 0xc4, 0xc1, 0x9d, 0xeb,
-	0x02, 0x00, 0x00,
+	// 847 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xc4, 0x56, 0xcd, 0x92, 0xdb, 0x44, 
+	0x10, 0x66, 0xec, 0xf5, 0x5f, 0x5b, 0xde, 0x85, 0x29, 0x42, 0x84, 0x37, 0x80, 0x23, 0x8a, 0x2a, 
+	0xc3, 0x61, 0x43, 0x85, 0x3b, 0x14, 0x24, 0x5b, 0xb5, 0x7b, 0x48, 0x48, 0x94, 0xad, 0xe2, 0xa8, 
+	0x9a, 0xb5, 0x1a, 0x59, 0x65, 0x4b, 0x33, 0xcc, 0x8c, 0x48, 0xfc, 0x0c, 0xdc, 0x78, 0x04, 0x8a, 
+	0x13, 0x77, 0x1e, 0x85, 0xa7, 0xe0, 0x25, 0xa8, 0x1e, 0x8d, 0x77, 0x65, 0x5b, 0xd9, 0x82, 0x13, 
+	0xb7, 0xe9, 0xaf, 0x5b, 0xe3, 0xee, 0xaf, 0xbf, 0x4f, 0x32, 0xdc, 0x5b, 0x48, 0x8d, 0x8f, 0x94, 
+	0x96, 0x56, 0x3e, 0xa2, 0xe3, 0x99, 0x3b, 0xf2, 0xe3, 0x85, 0x96, 0x0b, 0x99, 0xe6, 0x6b, 0x3c, 
+	0xb3, 0xc2, 0xac, 0xa2, 0xdf, 0xba, 0x30, 0xb8, 0x12, 0x66, 0x15, 0xe3, 0x4f, 0xfc, 0x3e, 0x0c, 
+	0x08, 0x4b, 0xf2, 0x34, 0x64, 0x33, 0x36, 0x1f, 0xc5, 0x7d, 0x0a, 0x2f, 0x53, 0x7e, 0x0a, 0x23, 
+	0x97, 0xb0, 0x1b, 0x85, 0x61, 0x67, 0xc6, 0xe6, 0xbd, 0x78, 0x48, 0xc0, 0xd5, 0x46, 0xe1, 0x4d, 
+	0x32, 0x15, 0x56, 0x84, 0xdd, 0x19, 0x9b, 0x07, 0x75, 0xf2, 0xa9, 0xb0, 0x82, 0x7f, 0x01, 0xef, 
+	0x69, 0x29, 0x6d, 0x82, 0x6f, 0x70, 0x51, 0xd9, 0x5c, 0x96, 0x74, 0xf9, 0x91, 0xbb, 0xfc, 0x84, 
+	0x12, 0xe7, 0x5b, 0xfc, 0x32, 0xa5, 0xda, 0x52, 0xa6, 0xb8, 0x5b, 0xdb, 0xab, 0x6b, 0x29, 0xd1, 
+	0xac, 0x3d, 0x85, 0x91, 0xab, 0x55, 0xc2, 0x2e, 0xc3, 0xbe, 0xab, 0x19, 0x12, 0xf0, 0x42, 0xd8, 
+	0x25, 0xff, 0x04, 0xc6, 0xa6, 0x14, 0xca, 0x2c, 0xa5, 0xa5, 0x2b, 0x06, 0x2e, 0x0d, 0x5b, 0xe8, 
+	0x32, 0xe5, 0x1f, 0xc2, 0xd0, 0x2c, 0x85, 0x4e, 0x29, 0x3b, 0x74, 0xe3, 0x0c, 0x5c, 0x7c, 0x99, 
+	0xf2, 0x4f, 0x61, 0xf2, 0x23, 0x96, 0x8b, 0xbc, 0xcc, 0x12, 0x2b, 0x57, 0x58, 0x86, 0xa3, 0x19, 
+	0x9b, 0x1f, 0xc5, 0x81, 0x07, 0xaf, 0x08, 0xe3, 0x9f, 0xc3, 0xbb, 0x69, 0x6e, 0x94, 0xb0, 0x8b, 
+	0x65, 0x22, 0xac, 0xc5, 0x42, 0xd9, 0x10, 0x66, 0x6c, 0x3e, 0x89, 0x4f, 0xb6, 0xf8, 0xb7, 0x35, 
+	0xcc, 0x1f, 0x42, 0x60, 0x75, 0x9e, 0x65, 0xa8, 0x6b, 0xf6, 0xc6, 0xae, 0x99, 0xb1, 0xc7, 0x1c, 
+	0x81, 0x33, 0x08, 0xd4, 0x5a, 0x94, 0x89, 0xcd, 0x0b, 0x4c, 0x0a, 0x13, 0x06, 0x33, 0x36, 0xef, 
+	0xc6, 0x40, 0xd8, 0x55, 0x5e, 0xe0, 0x33, 0x13, 0xfd, 0xd1, 0x81, 0x61, 0xbd, 0x24, 0xa3, 0xda, 
+	0x29, 0xed, 0xb4, 0x53, 0xca, 0xe1, 0x48, 0xa3, 0x51, 0x7e, 0x2d, 0xee, 0xcc, 0xdf, 0x87, 0x9e, 
+	0x5a, 0x0a, 0x83, 0x7e, 0x0d, 0x75, 0xc0, 0x3f, 0x80, 0xbe, 0xb1, 0xc2, 0x56, 0xc6, 0x33, 0xee, 
+	0x23, 0x22, 0x1a, 0xdf, 0xe4, 0x36, 0x59, 0xc8, 0x14, 0x1d, 0xd1, 0xbd, 0x78, 0x48, 0xc0, 0x13, 
+	0x99, 0x22, 0x8f, 0x60, 0xf2, 0x5a, 0xea, 0x15, 0xea, 0x44, 0x57, 0xe5, 0x2d, 0xd5, 0xe3, 0x1a, 
+	0x8c, 0x2b, 0x6a, 0xa1, 0x8d, 0xab, 0x61, 0x3b, 0x57, 0x21, 0x0c, 0x0a, 0x34, 0x46, 0x64, 0xe8, 
+	0x58, 0x1f, 0xc5, 0xdb, 0xb0, 0x5d, 0x1a, 0xd0, 0x2a, 0x8d, 0xe8, 0x07, 0x18, 0x6f, 0xb9, 0xfa, 
+	0x7e, 0xed, 0x28, 0x70, 0xbd, 0x33, 0xd7, 0xbb, 0x3b, 0x93, 0xd0, 0x51, 0xeb, 0xa4, 0x30, 0x99, 
+	0x23, 0x2e, 0x88, 0xfb, 0xa8, 0xf5, 0x33, 0x93, 0xd1, 0xb4, 0xc4, 0xd1, 0x8e, 0x96, 0x09, 0x20, 
+	0x2d, 0x47, 0x7f, 0x32, 0x18, 0xc7, 0x98, 0xe5, 0xc6, 0xea, 0x0d, 0xd9, 0xe5, 0x18, 0x3a, 0xb9, 
+	0xf2, 0x4e, 0xe9, 0xe4, 0x8a, 0x7e, 0x49, 0x49, 0x6d, 0xbd, 0x41, 0xdc, 0x99, 0x68, 0x7d, 0x8d, 
+	0x79, 0xb6, 0xb4, 0xee, 0xb6, 0x5e, 0xec, 0x23, 0x3e, 0x85, 0xe1, 0x52, 0x1a, 0x5b, 0x8a, 0x62, 
+	0xbb, 0x87, 0x9b, 0x98, 0x68, 0xf8, 0x19, 0xb5, 0xc9, 0x65, 0xe9, 0x77, 0xb1, 0x0d, 0xf9, 0x03, 
+	0x18, 0x51, 0x55, 0xa6, 0x65, 0xa5, 0xbc, 0xea, 0x6f, 0x01, 0xfa, 0x2d, 0x8d, 0x85, 0xd0, 0x2b, 
+	0xbf, 0x06, 0x1f, 0x45, 0xe7, 0x10, 0x5c, 0xa0, 0xd0, 0xf6, 0x1a, 0x85, 0xa5, 0xbe, 0xdb, 0xfa, 
+	0x7c, 0x08, 0x81, 0xae, 0xca, 0xd2, 0xc9, 0x5e, 0x98, 0x55, 0xd8, 0x9d, 0x75, 0x69, 0x91, 0x1e, 
+	0x23, 0x3e, 0xa3, 0x01, 0xf4, 0xce, 0x0b, 0x65, 0x37, 0xd1, 0x2f, 0x0c, 0x82, 0xe7, 0x32, 0xc5, 
+	0x97, 0x15, 0xd6, 0x44, 0xb4, 0x6e, 0x87, 0xb5, 0x1b, 0xf7, 0xbf, 0xa8, 0xf7, 0xc0, 0x8b, 0xdd, 
+	0x43, 0x2f, 0x46, 0x7f, 0x31, 0x98, 0x34, 0xba, 0xa9, 0x0d, 0xf2, 0xaf, 0xdb, 0xb9, 0x95, 0x7d, 
+	0xe7, 0xed, 0xb2, 0xef, 0xee, 0xc9, 0xfe, 0x33, 0x38, 0xd6, 0x68, 0xaa, 0xb5, 0x4d, 0x4c, 0x55, 
+	0x14, 0x42, 0x6f, 0xfc, 0x0a, 0x27, 0x35, 0xfa, 0xaa, 0x06, 0x0f, 0xdd, 0xd1, 0x3b, 0x74, 0x47, 
+	0x43, 0xf2, 0xfd, 0x1d, 0xc9, 0x47, 0xbf, 0x33, 0x98, 0x3c, 0x11, 0xe5, 0x02, 0xd7, 0x34, 0xdd, 
+	0xff, 0x4d, 0x73, 0x2d, 0x2e, 0x61, 0x64, 0xe9, 0x67, 0xf5, 0x51, 0xf4, 0x1d, 0x1c, 0x37, 0xbb, 
+	0x34, 0xaa, 0x41, 0x29, 0xdb, 0xa1, 0xb4, 0x31, 0x6a, 0x67, 0x67, 0xd4, 0xc7, 0x7f, 0x33, 0x38, 
+	0x22, 0x89, 0xf1, 0xaf, 0x61, 0x10, 0x57, 0xa5, 0x3b, 0xde, 0x3f, 0xdb, 0xfd, 0x50, 0x9d, 0xf9, 
+	0x8f, 0xd4, 0x34, 0x6c, 0x4f, 0x18, 0xf5, 0x25, 0xe3, 0x2f, 0x81, 0x3b, 0x19, 0x3c, 0x6f, 0xb2, 
+	0xc1, 0x1f, 0xec, 0x3f, 0xd1, 0x14, 0xef, 0xf4, 0xa3, 0x3b, 0xb2, 0x46, 0xf1, 0x17, 0x70, 0x52, 
+	0xcf, 0x77, 0x7b, 0xdf, 0xc1, 0x13, 0x3b, 0x6b, 0x9a, 0x7e, 0x7c, 0x57, 0xda, 0xa8, 0xc7, 0xbf, 
+	0x32, 0x18, 0xdd, 0xf8, 0x91, 0x3f, 0x85, 0x60, 0xfb, 0x4e, 0xb9, 0x90, 0xc6, 0xf2, 0xd3, 0xfd, 
+	0xa7, 0x1b, 0x6f, 0x9c, 0xe9, 0xbd, 0xfd, 0x64, 0x6d, 0xc8, 0x77, 0xf8, 0x37, 0xd0, 0x7f, 0x85, 
+	0x65, 0x7a, 0x71, 0x7d, 0x38, 0x6c, 0xd3, 0xfa, 0x6f, 0xbd, 0xe0, 0xba, 0xef, 0xfe, 0x1d, 0x7c, 
+	0xf5, 0x4f, 0x00, 0x00, 0x00, 0xff, 0xff, 0xfc, 0xa1, 0x5e, 0x43, 0x36, 0x08, 0x00, 0x00, 
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -449,6 +864,10 @@ const _ = grpc.SupportPackageIsVersion4
 type TaskClient interface {
 	// run task return stream bytes
 	RunTask(ctx context.Context, in *TaskReq, opts ...grpc.CallOption) (Task_RunTaskClient, error)
+	// QueryNodeExecution 查询 Worker 共享执行台账中的权威节点执行状态
+	QueryNodeExecution(ctx context.Context, in *NodeQueryReq, opts ...grpc.CallOption) (*NodeQueryResp, error)
+	// CancelExecution 取消已派发/运行中的节点执行
+	CancelExecution(ctx context.Context, in *CancelNodeReq, opts ...grpc.CallOption) (*CancelNodeResp, error)
 }
 
 // taskClient 只是对 *grpc.ClientConn 的薄包装
@@ -479,6 +898,24 @@ func (c *taskClient) RunTask(ctx context.Context, in *TaskReq, opts ...grpc.Call
 	return x, nil
 }
 
+func (c *taskClient) QueryNodeExecution(ctx context.Context, in *NodeQueryReq, opts ...grpc.CallOption) (*NodeQueryResp, error) {
+	out := new(NodeQueryResp)
+	err := c.cc.Invoke(ctx, "/crocodile.task.Task/QueryNodeExecution", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *taskClient) CancelExecution(ctx context.Context, in *CancelNodeReq, opts ...grpc.CallOption) (*CancelNodeResp, error) {
+	out := new(CancelNodeResp)
+	err := c.cc.Invoke(ctx, "/crocodile.task.Task/CancelExecution", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Task_RunTaskClient 是客户端侧的流对象：
 // Recv 每次返回一块输出，读到 io.EOF 表示任务执行结束。
 type Task_RunTaskClient interface {
@@ -503,6 +940,10 @@ func (x *taskRunTaskClient) Recv() (*TaskResp, error) {
 type TaskServer interface {
 	// run task return stream bytes
 	RunTask(*TaskReq, Task_RunTaskServer) error
+	// QueryNodeExecution 查询 Worker 共享执行台账中的权威节点执行状态
+	QueryNodeExecution(context.Context, *NodeQueryReq) (*NodeQueryResp, error)
+	// CancelExecution 取消已派发/运行中的节点执行
+	CancelExecution(context.Context, *CancelNodeReq) (*CancelNodeResp, error)
 }
 
 // UnimplementedTaskServer can be embedded to have forward compatible implementations.
@@ -511,6 +952,12 @@ type UnimplementedTaskServer struct {
 
 func (*UnimplementedTaskServer) RunTask(req *TaskReq, srv Task_RunTaskServer) error {
 	return status.Errorf(codes.Unimplemented, "method RunTask not implemented")
+}
+func (*UnimplementedTaskServer) QueryNodeExecution(ctx context.Context, req *NodeQueryReq) (*NodeQueryResp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method QueryNodeExecution not implemented")
+}
+func (*UnimplementedTaskServer) CancelExecution(ctx context.Context, req *CancelNodeReq) (*CancelNodeResp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CancelExecution not implemented")
 }
 
 // RegisterTaskServer 把 TaskServer 的实现注册到 grpc.Server 上
@@ -543,12 +990,57 @@ func (x *taskRunTaskServer) Send(m *TaskResp) error {
 	return x.ServerStream.SendMsg(m)
 }
 
+func _Task_QueryNodeExecution_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(NodeQueryReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TaskServer).QueryNodeExecution(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/crocodile.task.Task/QueryNodeExecution",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TaskServer).QueryNodeExecution(ctx, req.(*NodeQueryReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Task_CancelExecution_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelNodeReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TaskServer).CancelExecution(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/crocodile.task.Task/CancelExecution",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TaskServer).CancelExecution(ctx, req.(*CancelNodeReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // _Task_serviceDesc 描述这个服务：服务名、方法列表、流列表。
 // 注册、反射以及客户端调用的路径（/crocodile.task.Task/RunTask）都以它为准。
 var _Task_serviceDesc = grpc.ServiceDesc{
 	ServiceName: "crocodile.task.Task",
 	HandlerType: (*TaskServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "QueryNodeExecution",
+			Handler:    _Task_QueryNodeExecution_Handler,
+		},
+		{
+			MethodName: "CancelExecution",
+			Handler:    _Task_CancelExecution_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "RunTask",

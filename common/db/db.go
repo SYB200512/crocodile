@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql" // registry sqlite3 deive
@@ -26,6 +27,9 @@ type dbCfg struct {
 // GetConn from db conn pool
 // 作用：从数据库连接池获取一个数据库连接
 func GetConn(ctx context.Context) (*sql.Conn, error) {
+	if _db == nil {
+		return nil, errors.New("db: not initialized")
+	}
 	return _db.Conn(ctx)
 }
 
@@ -102,4 +106,13 @@ func NewDb(opts ...Option) (err error) {
 	_db.SetMaxIdleConns(dbcfg.MaxIdleConnection)
 	err = _db.Ping()
 	return err
+}
+
+// CloseDb 关闭当前全局连接池，主要供测试隔离与进程内重建连接使用。
+func CloseDb() {
+	if _db == nil {
+		return
+	}
+	_ = _db.Close()
+	_db = nil
 }

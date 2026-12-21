@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/labulaka521/crocodile/common/log"
+	"github.com/labulaka521/crocodile/core/metrics"
 	"github.com/labulaka521/crocodile/core/schedule/cluster"
 	"github.com/labulaka521/crocodile/core/schedule/shard"
 	"go.uber.org/zap"
@@ -96,7 +97,7 @@ func (m *ownershipManager) reconcileLocked() {
 			continue
 		}
 		if st.state != shardUnowned || st.leadership {
-			wasLeader := st.leadership || st.state == shardLoading || st.state == shardOwned
+			wasLeader := st.leadership || st.state == shardActivating || st.state == shardLoading || st.state == shardOwned
 			st.campaignAttempt++
 			el := m.releaseShardLocked(id)
 			if wasLeader && el != nil {
@@ -185,14 +186,17 @@ func (m *ownershipManager) handleCampaignResultLocked(ev ownEvent) {
 		return
 	}
 
-	// 新所有权获取开始：分配新 Epoch（Loading 期间所有任务统一使用该 Epoch，切 Owned 不再递增）。
+	// 新所有权获取开始：分配新 Epoch（Activating/Loading/Owned 期间所有任务统一使用该 Epoch）。
+	// Campaign 成功后先进入 Activating：etcd Txn 分配新 Fencing Token -> MySQL 激活 ->
+	// 再次确认 Leadership 有效，只有全部成功才进入 Loading/Owned（设计 9.2）。
 	st.campaignCancel = nil
 	st.leadership = true
-	st.state = shardLoading
+	st.state = shardActivating
 	st.epoch++
 	m.setEpoch(ev.shardID, st.epoch)
 	m.setOwned(ev.shardID, false)
 	st.election = ev.election
+	st.fenceToken = 0
 	st.tasks = make(map[string]struct{})
 	st.pending = nil
 	st.snapshotTasks = nil
@@ -222,7 +226,7 @@ func (m *ownershipManager) handleCampaignResultLocked(ev ownEvent) {
 		})
 	}()
 
-	m.submitLoadLocked(st)
+	m.startFenceActivationLocked(st, el)
 }
 
 func (m *ownershipManager) handleLeaderLostLocked(ev ownEvent) {
@@ -239,7 +243,10 @@ func (m *ownershipManager) handleLeaderLostLocked(ev ownEvent) {
 	if !st.leadership || m.closing {
 		return
 	}
-	wasLeader := st.state == shardLoading || st.state == shardOwned
+	wasLeader := st.state == shardActivating || st.state == shardLoading || st.state == shardOwned
+	if wasLeader {
+		metrics.OwnershipLost.WithLabelValues("leader_lost").Inc()
+	}
 	el := m.releaseShardLocked(ev.shardID)
 	if wasLeader && el != nil {
 		m.startResign(el)
@@ -254,6 +261,7 @@ func (m *ownershipManager) handleSessionLostLocked(ev ownEvent) {
 		return
 	}
 	log.Error("etcd session lost, pause local scheduling and reconnect", zap.String("nodeID", m.cfg.nodeID))
+	metrics.OwnershipLost.WithLabelValues("session_lost").Inc()
 	m.paused = true
 	m.setPaused(true)
 	if m.watchCancel != nil {

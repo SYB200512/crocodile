@@ -98,6 +98,8 @@ type Wheel struct {
 
 	now         func() time.Time // 可注入时钟
 	onClockJump func(steps int64)
+	// onEmit 触发事件发射观察器（可选，仅用于延迟观测），不得阻塞。
+	onEmit func(ev FireEvent, lag time.Duration)
 
 	fireCh   chan FireEvent
 	stopCh   chan struct{}
@@ -142,6 +144,15 @@ func (w *Wheel) SetClock(now func() time.Time) {
 func (w *Wheel) SetClockJumpHandler(fn func(steps int64)) {
 	w.mu.Lock()
 	w.onClockJump = fn
+	w.mu.Unlock()
+}
+
+// SetEmitObserver 设置触发事件发射观察器（可选）。fn 在事件写入触发通道之前同步调用，
+// lag 表示「计划触发时刻 → 实际写入触发通道」的延迟，即时间轮自身的触发延迟。
+// fn 不得阻塞，也不得回调 Wheel（会与 w.mu 竞争）。
+func (w *Wheel) SetEmitObserver(fn func(ev FireEvent, lag time.Duration)) {
+	w.mu.Lock()
+	w.onEmit = fn
 	w.mu.Unlock()
 }
 
@@ -269,8 +280,31 @@ func (w *Wheel) detachLocked(e *timerEntry) {
 	e.elem = nil
 }
 
+// run 启动推进循环。
+//
+// 相位对齐：time.Ticker 的相位由创建时刻决定，若直接用 NewTicker(1s)，任务
+// 的触发延迟会恒等于进程启动时刻相对墙钟整秒的偏移（0~1s），而且这一偏移
+// 在进程整个生命周期内固定不变。因此这里先等待到「下一个墙钟整秒边界」，
+// 再启动 1 秒 Ticker，使每次 tick 都紧跟在整秒边界之后（误差为调度唤醒
+// 抖动，通常亚毫秒级），从而把触发延迟从 [0,1s) 压缩到毫秒级。
+//
+// 边界等待期间的语义：
+//   - 允许提前触发？不允许。对齐只会在整秒边界之后推进，advanceLocked 只触发
+//     expireSec <= curSec 的任务，不会提前。
+//   - 是否漏触发？不会。等待期间新增/已到期任务由 Add 直接产生 FireEvent，
+//     其余任务在对齐后的第一次 advanceLocked 中补上（curSec 落后不超过 2 秒，
+//     远小于 maxCatchupSteps）。
+//   - Stop 与等待并发？waitForSecondBoundary 监听 stopCh，Stop 后立即退出，
+//     且 Timer 通过 defer 释放，不留残余定时器与 goroutine。
 func (w *Wheel) run(nowFn func() time.Time) {
 	defer w.wg.Done()
+
+	if !w.waitForSecondBoundary(nowFn) {
+		return
+	}
+	// 对齐后的首次推进：补上等待期间（<1s）到期的任务。
+	w.advanceAndEmit(nowFn)
+
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -278,12 +312,34 @@ func (w *Wheel) run(nowFn func() time.Time) {
 		case <-w.stopCh:
 			return
 		case <-ticker.C:
-			w.mu.Lock()
-			fired := w.advanceLocked(nowFn().Unix())
-			w.mu.Unlock()
-			w.emit(fired)
+			w.advanceAndEmit(nowFn)
 		}
 	}
+}
+
+// waitForSecondBoundary 等待到下一个墙钟整秒边界。返回 false 表示等待期间收到 Stop。
+func (w *Wheel) waitForSecondBoundary(nowFn func() time.Time) bool {
+	delay := time.Second - time.Duration(nowFn().Nanosecond())
+	if delay <= 0 || delay > time.Second {
+		// 恰好位于整秒边界（纳秒为 0）或时钟异常时，按整秒等待，避免 0 延迟忙等。
+		delay = time.Second
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-w.stopCh:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// advanceAndEmit 推进一次时间轮并发射到期事件。
+func (w *Wheel) advanceAndEmit(nowFn func() time.Time) {
+	w.mu.Lock()
+	fired := w.advanceLocked(nowFn().Unix())
+	w.mu.Unlock()
+	w.emit(fired)
 }
 
 // advanceLocked 推进时间轮到 nowSec，返回到期事件。调用方需持有 w.mu。
@@ -387,7 +443,16 @@ func (w *Wheel) checkHeap() []FireEvent {
 
 // emit 将触发事件写入触发通道，通道满时阻塞（背压，不丢弃）。
 func (w *Wheel) emit(fired []FireEvent) {
+	if len(fired) == 0 {
+		return
+	}
+	w.mu.Lock()
+	observe := w.onEmit
+	w.mu.Unlock()
 	for _, ev := range fired {
+		if observe != nil {
+			observe(ev, time.Since(time.Unix(ev.FireTime, 0)))
+		}
 		select {
 		case w.fireCh <- ev:
 		case <-w.stopCh:

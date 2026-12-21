@@ -62,6 +62,22 @@ nodes = ["master-1", "master-2", "master-3"]
 shardcount = 256
 # 每个 Master 在一致性哈希环上的虚拟节点数量（0 取默认 1000）
 nodevirtuals = 1000
+# P7 灰度进入闸门：true 时停止新任务进入（不影响已有 Root 恢复/取消/重试/补偿）
+disablenewexecution = false
+# 旧 Redis 锁路径回退开关（默认 false；启用后已有新执行链路 Root 的任务仍固定走新状态机）
+legacyexecutionpath = false
+# 停机恢复策略：skip（默认，跳过停机期间错过的计划时刻）| catchup_once（只补跑最近一次错过的时刻）
+misfirepolicy = "skip"
+# 补跑回溯窗口：超出窗口的历史计划时刻不补跑
+misfirehorizon = "24h"
+# 单轮补跑上限（超出部分保留待处理，后续轮次继续）
+misfirecatchupmaxperround = 200
+# 补跑 Worker 数量（固定，不随任务数量增长）
+misfirecatchupconcurrency = 4
+# 补跑派发速率上限（次/秒）
+misfirecatchupratepersecond = 20
+# 启动后延迟多久开始补跑扫描（避开启动瞬间的 cron 洪峰）
+misfirestartupdelay = "10s"
 
 [schedule.etcd]
 # 是否启用 etcd 动态成员发现与分片选主；false 时保持静态分片行为
@@ -117,13 +133,29 @@ webhookurl = "http://127.0.0.1:8088"
 
 # 执行器设置
 [client]
-# client port
-port =  8088     # 0为随机端口
+# client port（生产必须为固定非 0 端口）
+port =  8088
 # 调度中心集群地址，可以设置多个防止单点故障
 serveraddrs = ["127.0.0.1:8080"]
+# Worker 唯一身份（生产必须显式配置且重启保持不变）
+workerid = "worker-1"
+# 接受任务后的租约 TTL（生产必须 >= 10s）
+leasettl = "30s"
+# 生产禁止开启：真实旧协议兼容只允许在受控维护窗口显式排障使用
+allowlegacyunidentifiedtask = false
+# Worker 执行结果持久化暂存目录（生产必须为不在系统临时目录下的持久化目录）
+resultspooldir = "/var/lib/crocodile/worker-results"
 # 将保存只此主机组，如果不存在或者选项为空将忽略
 hostgroup = ""
 # 权重
 weight = 100
 # remark
 remark = "test remark"
+
+# Worker 共享执行台账使用的权威 MySQL 主库（rw，必须为可写主库）
+[client.db]
+drivename = "mysql"
+dsn = "root:crocodile@tcp(127.0.0.1:3306)/crocodile?charset=utf8mb4&parseTime=True&loc=Local"
+maxidle = 5
+maxconn = 10
+maxquerytime = "10s"

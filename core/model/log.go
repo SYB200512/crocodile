@@ -34,10 +34,11 @@ func SaveLog(ctx context.Context, l *define.Log) error {
 				errmsg,
 				errtasktype,
 				errtaskid,
-				errtask
+				errtask,
+				root_execution_id
 			)
 			VALUES
-			(?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 	conn, err := db.GetConn(ctx)
 	if err != nil {
 		return fmt.Errorf("db.GetConn failed: %w", err)
@@ -55,7 +56,7 @@ func SaveLog(ctx context.Context, l *define.Log) error {
 	_, err = stmt.ExecContext(ctx, l.Name, l.RunByTaskID,
 		l.StartTime, l.EndTime, l.TotalRunTime,
 		l.Status, taskresps, l.Trigger, l.ErrCode, l.ErrMsg,
-		l.ErrTasktype, l.ErrTaskID, l.ErrTask)
+		l.ErrTasktype, l.ErrTaskID, l.ErrTask, l.RootExecutionID)
 	if err != nil {
 		return fmt.Errorf("stmt.ExecContext failed: %w", err)
 	}
@@ -78,7 +79,8 @@ func GetLog(ctx context.Context, taskname string, status int, offset, limit int)
 					errmsg,
 					errtasktype,
 					errtaskid,
-					errtask
+					errtask,
+					root_execution_id
 				FROM 
 					crocodile_log`
 	args := []interface{}{}
@@ -135,6 +137,7 @@ func GetLog(ctx context.Context, taskname string, status int, offset, limit int)
 			&getlog.ErrTasktype,
 			&getlog.ErrTaskID,
 			&getlog.ErrTask,
+			&getlog.RootExecutionID,
 		)
 		if err != nil {
 			log.Error("rows.Scan failed", zap.Error(err))

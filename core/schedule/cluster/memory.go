@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"math"
 	"sort"
 	"sync"
 )
@@ -10,16 +11,17 @@ import (
 // 模拟成员注册/注销、Snapshot+Watch（含 Revision 与 Compaction）、
 // FIFO 选主、Resign 与 Session 失效。
 type MemoryCoordinator struct {
-	mu         sync.Mutex
-	prefix     string
-	members    map[string]Member
-	rev        int64
-	compactRev int64
-	history    []memSnapshot
-	notify     chan struct{}
-	done       chan struct{}
-	doneOnce   sync.Once
-	shards     map[int]*memShard
+	mu          sync.Mutex
+	prefix      string
+	members     map[string]Member
+	rev         int64
+	compactRev  int64
+	history     []memSnapshot
+	notify      chan struct{}
+	done        chan struct{}
+	doneOnce    sync.Once
+	shards      map[int]*memShard
+	fenceTokens map[int]uint64
 }
 
 type memSnapshot struct {
@@ -41,11 +43,12 @@ type memWaiter struct {
 // NewMemoryCoordinator 创建内存 Coordinator。
 func NewMemoryCoordinator() *MemoryCoordinator {
 	return &MemoryCoordinator{
-		prefix:  defaultKeyPrefix,
-		members: make(map[string]Member),
-		notify:  make(chan struct{}),
-		done:    make(chan struct{}),
-		shards:  make(map[int]*memShard),
+		prefix:      defaultKeyPrefix,
+		members:     make(map[string]Member),
+		notify:      make(chan struct{}),
+		done:        make(chan struct{}),
+		shards:      make(map[int]*memShard),
+		fenceTokens: make(map[int]uint64),
 	}
 }
 
@@ -334,6 +337,44 @@ func (e *memElection) WatchLeadership(ctx context.Context, value string) error {
 		case <-ch:
 		}
 	}
+}
+
+func (e *memElection) AllocateFenceToken(ctx context.Context) (uint64, error) {
+	c := e.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.done:
+		return 0, ErrLeadershipLost
+	default:
+	}
+	sh := c.shardLocked(e.shardID)
+	if e.value == "" || sh.leader != e.value {
+		return 0, ErrLeadershipLost
+	}
+	old := c.fenceTokens[e.shardID]
+	if old == math.MaxUint64 {
+		return 0, ErrFenceTokenOverflow
+	}
+	next := old + 1
+	c.fenceTokens[e.shardID] = next
+	return next, nil
+}
+
+func (e *memElection) ConfirmLeadership(ctx context.Context, value string) error {
+	c := e.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.done:
+		return ErrLeadershipLost
+	default:
+	}
+	sh := c.shardLocked(e.shardID)
+	if sh.leader == value && e.value == value {
+		return nil
+	}
+	return ErrLeadershipLost
 }
 
 // Leadership 测试辅助：查询当前 leader。

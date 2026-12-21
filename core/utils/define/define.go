@@ -331,6 +331,10 @@ const (
 	Auto Trigger = iota + 1
 	// Manual trigger run task
 	Manual
+	// Retry trigger (Root or Node business retry creating a new Root)
+	Retry
+	// Compensate trigger (compensation Root)
+	Compensate
 )
 
 func (t Trigger) String() string {
@@ -339,6 +343,10 @@ func (t Trigger) String() string {
 		return "自动触发"
 	case Manual:
 		return "手动触发"
+	case Retry:
+		return "业务重试"
+	case Compensate:
+		return "补偿执行"
 	default:
 		return "UnKnown"
 	}
@@ -366,6 +374,13 @@ type TaskResp struct {
 	TaskTypeStr string       `json:"task_typestr"` // 1 主任务 2 父任务 3 子任务
 	RunHost     string       `json:"run_host"`     // task run host
 	Status      string       `json:"status"`       // task status finish,fail, cancel
+	// 第五阶段执行身份关联（同任务多次执行可区分 Root/Node/Worker 尝试）
+	RootExecutionID string `json:"root_execution_id,omitempty"`
+	NodeExecutionID string `json:"node_execution_id,omitempty"`
+	NodePath        string `json:"node_path,omitempty"`
+	WorkerID        string `json:"worker_id,omitempty"`
+	WorkerRunID     string `json:"worker_run_id,omitempty"`
+	DispatchAttempt int    `json:"dispatch_attempt,omitempty"`
 }
 
 // Log task log
@@ -387,6 +402,8 @@ type Log struct {
 	ErrTaskTypeStr string       `json:"err_tasktypestr"`      // 1 主任务 2 父任务 3 子任务
 	ErrTaskID      string       `json:"err_taskid"`           // task failed id
 	ErrTask        string       `json:"err_task"`             // task failed id
+	// RootExecutionID 关联执行台账 Root（crocodile_log.root_execution_id）。
+	RootExecutionID string `json:"root_execution_id,omitempty"`
 }
 
 // Cleanlog data

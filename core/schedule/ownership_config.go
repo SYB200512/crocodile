@@ -10,6 +10,7 @@ import (
 
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/core/config"
+	"github.com/labulaka521/crocodile/core/execution"
 	"github.com/labulaka521/crocodile/core/schedule/cluster"
 	"go.uber.org/zap"
 )
@@ -98,6 +99,7 @@ func (s *cacheSchedule2) startEtcdMode() error {
 		shardCount:   config.CoreConf.Schedule.ShardCount,
 		nodeVirtuals: config.CoreConf.Schedule.NodeVirtuals,
 		source:       defaultTaskSource{},
+		fenceRepo:    execution.NewMySQLShardFenceRepo(),
 		coordFactory: func() (cluster.Coordinator, error) {
 			return cluster.NewEtcdCoordinator(etcdClusterConfig())
 		},

@@ -19,6 +19,10 @@ import (
 // 创建主机分组，返回值为error类型，如果创建成功，返回nil，否则返回错误信息
 func CreateHostgroup(ctx context.Context, name, remark, createByID string, hostids []string) error {
 	createsql := `INSERT INTO crocodile_hostgroup (id,name,remark,createByID,hostIDs,createTime,updateTime) VALUES(?,?,?,?,?,?,?)`
+	id, err := utils.GetID(ctx)
+	if err != nil {
+		return fmt.Errorf("utils.GetID failed: %w", err)
+	}
 	conn, err := db.GetConn(ctx)
 	if err != nil {
 		return fmt.Errorf("db.Db.GetConn failed: %w", err)
@@ -33,7 +37,7 @@ func CreateHostgroup(ctx context.Context, name, remark, createByID string, hosti
 	createTime := time.Now().Unix()
 	// 执行sql语句，返回值为_, err，同时需要传递参数，参数为主机分组ID、名称、备注、创建人ID、主机ID列表、创建时间、更新时间
 	_, err = stmt.ExecContext(ctx,
-		utils.GetID(),
+		id,
 		name,
 		remark,
 		createByID,

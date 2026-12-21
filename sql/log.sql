@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS `crocodile_log` (
+﻿CREATE TABLE IF NOT EXISTS `crocodile_log` (
     `id` INT AUTO_INCREMENT COMMENT "ID",
     `name` VARCHAR(30) NOT NULL DEFAULT "" COMMENT "任务名称",
     `taskid` CHAR(20) NOT NULL DEFAULT "" COMMENT "任务ID",
@@ -13,7 +13,10 @@ CREATE TABLE IF NOT EXISTS `crocodile_log` (
     `errtasktype` INT NOT NULL  DEFAULT 0 COMMENT "出错任务类型",
     `errtaskid` CHAR(20) NOT NULL  DEFAULT ""  COMMENT "出错任务ID",
     `errtask` CHAR(30) NOT NULL  DEFAULT "" COMMENT "出错任务名称",
+    `root_execution_id` VARCHAR(64) NOT NULL DEFAULT "" COMMENT "执行台账Root ID",
      PRIMARY KEY (`id`),
      KEY `idx_name` (`name`),
+     KEY `idx_log_root` (`root_execution_id`),
      KEY `idx_s_t` (`starttime`,`taskid`)
 )ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+

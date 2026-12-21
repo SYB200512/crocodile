@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -285,14 +287,16 @@ func sleepDone(ctx context.Context, done <-chan struct{}, d time.Duration) bool 
 func (c *EtcdCoordinator) NewElection(shardID int) ShardElection {
 	prefix := fmt.Sprintf("%s/shards/%d/election", c.prefix, shardID)
 	return &etcdElection{
-		c: c,
-		e: concurrency.NewElection(c.session, prefix),
+		c:       c,
+		shardID: shardID,
+		e:       concurrency.NewElection(c.session, prefix),
 	}
 }
 
 type etcdElection struct {
-	c *EtcdCoordinator
-	e *concurrency.Election
+	c       *EtcdCoordinator
+	shardID int
+	e       *concurrency.Election
 }
 
 func (e *etcdElection) Campaign(ctx context.Context, value string) error {
@@ -408,4 +412,92 @@ func (e *etcdElection) verify(ctx context.Context, key, value string) (int64, er
 		return 0, ErrLeadershipLost
 	}
 	return resp.Header.Revision, nil
+}
+
+func (e *etcdElection) leaderKeyAndWonRevision() (string, int64, error) {
+	key := e.e.Key()
+	rev := e.e.Rev()
+	if key == "" || rev <= 0 {
+		return "", 0, ErrLeadershipLost
+	}
+	return key, rev, nil
+}
+
+func (e *etcdElection) fenceKey() string {
+	return fmt.Sprintf("%s/shards/%d/fence", e.c.prefix, e.shardID)
+}
+
+// AllocateFenceToken atomically increments the etcd Fence Key if and only if
+// the Leader Key is still the exact key created by this election win and the
+// Fence Key has not changed since it was read.
+func (e *etcdElection) AllocateFenceToken(ctx context.Context) (uint64, error) {
+	leaderKey, wonRev, err := e.leaderKeyAndWonRevision()
+	if err != nil {
+		return 0, err
+	}
+	fenceKey := e.fenceKey()
+	resp, err := e.c.client.Get(ctx, fenceKey)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, fmt.Errorf("cluster: read fence token failed: %w", err)
+	}
+	var old uint64
+	var modRev int64
+	switch len(resp.Kvs) {
+	case 0:
+		modRev = 0
+	case 1:
+		raw := string(resp.Kvs[0].Value)
+		parsed, parseErr := strconv.ParseUint(raw, 10, 64)
+		if parseErr != nil || strconv.FormatUint(parsed, 10) != raw {
+			return 0, fmt.Errorf("%w: %q", ErrFenceTokenCorrupt, raw)
+		}
+		old = parsed
+		modRev = resp.Kvs[0].ModRevision
+	default:
+		return 0, ErrFenceTokenCorrupt
+	}
+	if old == math.MaxUint64 {
+		return 0, ErrFenceTokenOverflow
+	}
+	next := old + 1
+	txnResp, err := e.c.client.Txn(ctx).
+		If(
+			clientv3.Compare(clientv3.CreateRevision(leaderKey), "=", wonRev),
+			clientv3.Compare(clientv3.ModRevision(fenceKey), "=", modRev),
+		).
+		Then(clientv3.OpPut(fenceKey, strconv.FormatUint(next, 10))).
+		Commit()
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, fmt.Errorf("cluster: fence token txn failed: %w", err)
+	}
+	if !txnResp.Succeeded {
+		return 0, ErrFenceTokenTxnConflict
+	}
+	return next, nil
+}
+
+// ConfirmLeadership verifies the Leader Key still carries value and its
+// CreateRevision is still the revision won by this election.
+func (e *etcdElection) ConfirmLeadership(ctx context.Context, value string) error {
+	leaderKey, wonRev, err := e.leaderKeyAndWonRevision()
+	if err != nil {
+		return err
+	}
+	resp, err := e.c.client.Get(ctx, leaderKey)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrLeadershipLost
+	}
+	if len(resp.Kvs) != 1 || string(resp.Kvs[0].Value) != value || resp.Kvs[0].CreateRevision != wonRev {
+		return ErrLeadershipLost
+	}
+	return nil
 }

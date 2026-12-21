@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -169,6 +170,119 @@ func TestEtcdRealCampaignResignAndCancel(t *testing.T) {
 		t.Fatalf("campaign after resign failed: %v", err)
 	}
 	wcancel2()
+}
+
+func TestEtcdRealFenceTokenMonotonicTxn(t *testing.T) {
+	prefix := fmt.Sprintf("/croc-test-%d", time.Now().UnixNano())
+	ctx := context.Background()
+	c1 := newTestCoord(t, prefix, 5*time.Second)
+	c2 := newTestCoord(t, prefix, 5*time.Second)
+
+	e1 := c1.NewElection(1)
+	if err := e1.Campaign(ctx, "inst-1"); err != nil {
+		t.Fatalf("campaign1: %v", err)
+	}
+	if err := e1.ConfirmLeadership(ctx, "inst-1"); err != nil {
+		t.Fatalf("ConfirmLeadership() = %v", err)
+	}
+	t1, err := e1.AllocateFenceToken(ctx)
+	if err != nil || t1 != 1 {
+		t.Fatalf("first AllocateFenceToken() = (%d, %v), want (1, nil)", t1, err)
+	}
+	t2, err := e1.AllocateFenceToken(ctx)
+	if err != nil || t2 != 2 {
+		t.Fatalf("second AllocateFenceToken() = (%d, %v), want (2, nil)", t2, err)
+	}
+
+	// 并发分配：Txn 保证不会产生重复 Token，冲突方 fail-closed。
+	const workers = 8
+	results := make(chan uint64, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			tok, err := e1.AllocateFenceToken(ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- tok
+		}()
+	}
+	seen := map[uint64]bool{t1: true, t2: true}
+	success := 0
+	for i := 0; i < workers; i++ {
+		select {
+		case tok := <-results:
+			if seen[tok] {
+				t.Fatalf("duplicate fence token %d allocated", tok)
+			}
+			seen[tok] = true
+			success++
+		case err := <-errs:
+			if !errors.Is(err, ErrFenceTokenTxnConflict) {
+				t.Fatalf("concurrent AllocateFenceToken() unconsidered error = %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("concurrent fence allocation timed out")
+		}
+	}
+	if success == 0 {
+		t.Fatal("no concurrent fence allocation succeeded")
+	}
+
+	// 新实例接管后分配更高 Token；旧 Leader 不能再分配或通过确认。
+	e2 := c2.NewElection(1)
+	got2 := make(chan error, 1)
+	go func() { got2 <- e2.Campaign(ctx, "inst-2") }()
+	rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if err := e1.Resign(rctx); err != nil {
+		rcancel()
+		t.Fatalf("resign: %v", err)
+	}
+	rcancel()
+	select {
+	case err := <-got2:
+		if err != nil {
+			t.Fatalf("campaign2: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("second campaign did not acquire after resign")
+	}
+	if err := e1.ConfirmLeadership(ctx, "inst-1"); err == nil {
+		t.Fatal("old leader ConfirmLeadership() = nil, want ErrLeadershipLost")
+	}
+	if _, err := e1.AllocateFenceToken(ctx); err == nil {
+		t.Fatal("old leader AllocateFenceToken() = nil, want failure")
+	}
+	t3, err := e2.AllocateFenceToken(ctx)
+	if err != nil || t3 <= t2 {
+		t.Fatalf("new leader AllocateFenceToken() = (%d, %v), want > %d", t3, err, t2)
+	}
+
+	// 数据损坏与溢出必须 fail-closed。
+	corruptPrefix := fmt.Sprintf("%s-corrupt-%d", prefix, time.Now().UnixNano())
+	cc := newTestCoord(t, corruptPrefix, 5*time.Second)
+	ce := cc.NewElection(7)
+	if err := ce.Campaign(ctx, "inst-c"); err != nil {
+		t.Fatal(err)
+	}
+	client, err := clientv3.New(clientv3.Config{Endpoints: etcdEndpoints(t), DialTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, err := client.Put(ctx, ce.(*etcdElection).fenceKey(), "not-a-number"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ce.AllocateFenceToken(ctx); !errors.Is(err, ErrFenceTokenCorrupt) {
+		t.Fatalf("corrupt fence token error = %v, want ErrFenceTokenCorrupt", err)
+	}
+	if _, err := client.Put(ctx, ce.(*etcdElection).fenceKey(), "18446744073709551615"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ce.AllocateFenceToken(ctx); !errors.Is(err, ErrFenceTokenOverflow) {
+		t.Fatalf("overflow fence token error = %v, want ErrFenceTokenOverflow", err)
+	}
 }
 
 func TestEtcdRealWatchLeadership(t *testing.T) {

@@ -71,6 +71,10 @@ func AddUser(ctx context.Context, name, hashpassword string, role define.Role) e
 				)
 				VALUES
 				(?,?,?,?,?,?,?)`
+	id, err := utils.GetID(ctx)
+	if err != nil {
+		return fmt.Errorf("utils.GetID failed: %w", err)
+	}
 	conn, err := db.GetConn(ctx)
 	if err != nil {
 		return fmt.Errorf("db.Db.GetConn failed: %w", err)
@@ -84,7 +88,6 @@ func AddUser(ctx context.Context, name, hashpassword string, role define.Role) e
 	defer stmt.Close()
 
 	now := time.Now().Unix()
-	id := utils.GetID()
 	_, err = stmt.ExecContext(ctx, id, name, hashpassword, role, false, now, now)
 	if err != nil {
 		return fmt.Errorf("stmt.ExecContext failed: %w", err)

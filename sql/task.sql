@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS `crocodile_task` (
 	`expectContent` TEXT COMMENT "期望返回部分",
 	`alarmStatus` INT NOT NULL  DEFAULT 0 COMMENT "报警策略 1:任务运行结束 2:任务运行失败 3:任务运行成功",
 	`remark` VARCHAR (100) NOT NULL DEFAULT "" COMMENT "备注",
+	`version` BIGINT NOT NULL DEFAULT 1 COMMENT "任务定义版本，每次有效修改+1",
 	`createTime` INT NOT NULL DEFAULT 0 COMMENT "任务创建时间 时间戳(秒)",
 	`updateTime` INT NOT NULL DEFAULT 0 COMMENT "任务上次修改时间 时间戳(秒)",
 	PRIMARY KEY(`id`),

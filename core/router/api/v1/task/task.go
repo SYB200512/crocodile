@@ -69,7 +69,12 @@ func CreateTask(c *gin.Context) {
 	}
 	// task.CreateByUID = c.GetString("uid")：从请求头中获取当前登录用户的UID
 	task.Run = true
-	id := utils.GetID()
+	id, err := utils.GetID(ctx)
+	if err != nil {
+		log.Error("utils.GetID failed", zap.Error(err))
+		resp.JSON(c, resp.ErrInternalServer, nil)
+		return
+	}
 	// 创建任务, 执行插入操作,将任务数据插入到数据库中
 	err = model.CreateTask(ctx, id, task.Name, task.TaskType, task.TaskData, true, task.ParentTaskIds, task.ParentRunParallel,
 		task.ChildTaskIds, task.ChildRunParallel, task.Cronexpr, task.Timeout, task.AlarmUserIds, task.RoutePolicy,
@@ -876,9 +881,9 @@ func CloneTask(c *gin.Context) {
 		return
 	}
 Next:
-	id := utils.GetID()
-	if id == "" {
-		log.Error("utils.GetID return empty", zap.Error(err))
+	id, err := utils.GetID(ctx)
+	if err != nil {
+		log.Error("utils.GetID failed", zap.Error(err))
 		resp.JSON(c, resp.ErrInternalServer, nil)
 		return
 	}

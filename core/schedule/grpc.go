@@ -441,8 +441,11 @@ func DoStopConn(mode define.RunMode) {
 
 	if mode == define.Client {
 		close(clentstophb)
-		for _, taskcancel := range runningtask.running {
-			taskcancel()
+		if runningtask != nil {
+			runningtask.cancelAll()
+		}
+		if rt := getWorkerRuntime(); rt != nil {
+			rt.stopResultRetryLoop()
 		}
 	}
 	for _, conn := range cachegRPCConnM.conn {

@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,10 +12,19 @@ import (
 	"github.com/labulaka521/crocodile/common/db"
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/common/utils"
+	"github.com/labulaka521/crocodile/core/execution"
 	pb "github.com/labulaka521/crocodile/core/proto"
 	"github.com/labulaka521/crocodile/core/tasktype"
 	"github.com/labulaka521/crocodile/core/utils/define"
 	"go.uber.org/zap"
+)
+
+var (
+	// ErrTaskNotFound indicates crocodile_task has no row for the task id.
+	ErrTaskNotFound = errors.New("model: task not found")
+	// ErrTaskVersionConflict indicates the expected/old task version no longer
+	// matches; the transaction was rolled back without incrementing version.
+	ErrTaskVersionConflict = errors.New("model: task version conflict")
 )
 
 // CreateTask create task
@@ -43,8 +54,9 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 					hostGroupID,
 					remark,
 					createTime,
-					updateTime)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+					updateTime,
+					version)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 	conn, err := db.GetConn(ctx)
 	if err != nil {
 		return fmt.Errorf("db.GetConn failed: %w", err)
@@ -57,7 +69,10 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 	}
 	defer stmt.Close()
 	createTime := time.Now().Unix()
-	taskdata, _ := json.Marshal(taskData)
+	taskdata, err := json.Marshal(taskData)
+	if err != nil {
+		return fmt.Errorf("json.Marshal taskData failed: %w", err)
+	}
 
 	//ExecContext: 执行SQL语句，返回影响的行数
 	// 如果执行失败，返回错误信息
@@ -65,7 +80,7 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 		id,
 		name,
 		tasktype,
-		fmt.Sprintf("%s", taskdata),
+		string(taskdata),
 		run,
 		strings.Join(parentTaskIds, ","),
 		parentRunParallel,
@@ -83,6 +98,7 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 		remark,
 		createTime,
 		createTime,
+		1, // 首次创建任务 version=1
 	)
 	if err != nil {
 		return fmt.Errorf("stmt.ExecContext failed: %w", err)
@@ -92,11 +108,45 @@ func CreateTask(ctx context.Context, id, name string, tasktype define.TaskType, 
 }
 
 // ChangeTask change task
-// 更新一个任务，返回值为error类型，如果更新成功，返回nil，否则返回错误信息
+// 更新一个任务，返回值为error类型，如果更新成功，返回nil，否则返回错误信息。
+// 定义变更与 version+1 在同一主库事务内完成：先 SELECT ... FOR UPDATE 锁定任务行，
+// 再以旧版本条件更新；任何失败回滚且不推进版本。
 func ChangeTask(ctx context.Context, id string, run bool, tasktype define.TaskType, taskData interface{},
 	parentTaskIds []string, parentRunParallel bool, childTaskIds []string, childRunParallel bool,
 	cronExpr string, timeout int, alarmUserIds []string, routePolicy define.RoutePolicy, expectCode int,
 	expectContent string, alarmStatus define.AlarmStatus, hostGroupID, remark string) error {
+	_, err := changeTask(ctx, id, nil, run, tasktype, taskData,
+		parentTaskIds, parentRunParallel, childTaskIds, childRunParallel,
+		cronExpr, timeout, alarmUserIds, routePolicy, expectCode,
+		expectContent, alarmStatus, hostGroupID, remark)
+	return err
+}
+
+// ChangeTaskWithVersion updates a task only when its current version equals
+// expectedVersion, incrementing version by 1 atomically. It returns the new
+// version. A stale expectedVersion returns ErrTaskVersionConflict without any
+// persisted change.
+func ChangeTaskWithVersion(ctx context.Context, id string, expectedVersion int64, run bool, tasktype define.TaskType, taskData interface{},
+	parentTaskIds []string, parentRunParallel bool, childTaskIds []string, childRunParallel bool,
+	cronExpr string, timeout int, alarmUserIds []string, routePolicy define.RoutePolicy, expectCode int,
+	expectContent string, alarmStatus define.AlarmStatus, hostGroupID, remark string) (int64, error) {
+	if expectedVersion < 1 {
+		return 0, ErrTaskVersionConflict
+	}
+	return changeTask(ctx, id, &expectedVersion, run, tasktype, taskData,
+		parentTaskIds, parentRunParallel, childTaskIds, childRunParallel,
+		cronExpr, timeout, alarmUserIds, routePolicy, expectCode,
+		expectContent, alarmStatus, hostGroupID, remark)
+}
+
+func changeTask(ctx context.Context, id string, expectedVersion *int64, run bool, tasktype define.TaskType, taskData interface{},
+	parentTaskIds []string, parentRunParallel bool, childTaskIds []string, childRunParallel bool,
+	cronExpr string, timeout int, alarmUserIds []string, routePolicy define.RoutePolicy, expectCode int,
+	expectContent string, alarmStatus define.AlarmStatus, hostGroupID, remark string) (int64, error) {
+	taskdata, err := json.Marshal(taskData)
+	if err != nil {
+		return 0, fmt.Errorf("json.Marshal taskData failed: %w", err)
+	}
 	changesql := `UPDATE crocodile_task 
 					SET hostGroupID=?,
 						run=?,
@@ -114,46 +164,62 @@ func ChangeTask(ctx context.Context, id string, run bool, tasktype define.TaskTy
 						expectContent=?,
 						alarmStatus=?,
 						remark=?,
+						version=version+1,
 						updateTime=?
-					WHERE id=?`
-	conn, err := db.GetConn(ctx)
+					WHERE id=? AND version=?`
+	var newVersion int64
+	err = execution.WithMasterTx(ctx, func(tx *sql.Tx) error {
+		var current int64
+		err := tx.QueryRowContext(ctx,
+			"SELECT version FROM crocodile_task WHERE id = ? FOR UPDATE", id).Scan(&current)
+		if err == sql.ErrNoRows {
+			return ErrTaskNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("select task version failed: %w", err)
+		}
+		if expectedVersion != nil && *expectedVersion != current {
+			return ErrTaskVersionConflict
+		}
+		updateTime := time.Now().Unix()
+		res, err := tx.ExecContext(ctx, changesql,
+			hostGroupID,
+			run,
+			tasktype,
+			string(taskdata),
+			strings.Join(parentTaskIds, ","),
+			parentRunParallel,
+			strings.Join(childTaskIds, ","),
+			childRunParallel,
+			cronExpr,
+			timeout,
+			strings.Join(alarmUserIds, ","),
+			routePolicy,
+			expectCode,
+			expectContent,
+			alarmStatus,
+			remark,
+			updateTime,
+			id,
+			current,
+		)
+		if err != nil {
+			return fmt.Errorf("update task failed: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("task update rows affected failed: %w", err)
+		}
+		if affected != 1 {
+			return ErrTaskVersionConflict
+		}
+		newVersion = current + 1
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("db.GetConn failed: %w", err)
+		return 0, err
 	}
-	defer conn.Close()
-	stmt, err := conn.PrepareContext(ctx, changesql)
-	if err != nil {
-		return fmt.Errorf("conn.PrepareContext failed: %w", err)
-	}
-	defer stmt.Close()
-	updateTime := time.Now().Unix()
-	taskdata, _ := json.Marshal(taskData)
-	// 执行更新操作，ExecContext: 执行SQL语句，返回影响的行数
-	// 如果执行失败，返回错误信息
-	_, err = stmt.ExecContext(ctx,
-		hostGroupID,
-		run,
-		tasktype,
-		fmt.Sprintf("%s", taskdata),
-		strings.Join(parentTaskIds, ","),
-		parentRunParallel,
-		strings.Join(childTaskIds, ","),
-		childRunParallel,
-		cronExpr,
-		timeout,
-		strings.Join(alarmUserIds, ","),
-		routePolicy,
-		expectCode,
-		expectContent,
-		alarmStatus,
-		remark,
-		updateTime,
-		id,
-	)
-	if err != nil {
-		return fmt.Errorf("stmt.ExecContext failed: %w", err)
-	}
-	return nil
+	return newVersion, nil
 }
 
 // DeleteTask delete task

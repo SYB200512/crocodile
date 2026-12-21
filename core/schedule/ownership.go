@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/labulaka521/crocodile/common/log"
+	"github.com/labulaka521/crocodile/core/execution"
+	"github.com/labulaka521/crocodile/core/metrics"
 	"github.com/labulaka521/crocodile/core/schedule/cluster"
 	"github.com/labulaka521/crocodile/core/schedule/shard"
 	"github.com/labulaka521/crocodile/core/schedule/wheel"
@@ -19,6 +21,7 @@ type shardState int
 const (
 	shardUnowned shardState = iota
 	shardCampaigning
+	shardActivating
 	shardLoading
 	shardOwned
 	shardReleasing
@@ -31,6 +34,7 @@ const (
 	evShutdown
 	evMembers
 	evCampaignResult
+	evFenceResult
 	evLeaderLost
 	evSessionLost
 	evReconnected
@@ -58,9 +62,11 @@ type ownInspect struct {
 	retryBackoff    time.Duration
 	overflowCount   int
 	owned           bool
+	fenceToken      uint64
 	activeCampaign  int
 	activeMonitor   int
 	activeResign    int
+	activeFence     int
 	sessionGen      uint64
 	paused          bool
 	closing         bool
@@ -92,6 +98,9 @@ type shardLocalState struct {
 
 	campaignCancel context.CancelFunc
 	monitorCancel  context.CancelFunc
+	fenceCancel    context.CancelFunc
+	fenceToken     uint64
+	activatedAt    time.Time
 	election       cluster.ShardElection
 
 	retryTimer   *time.Timer
@@ -167,6 +176,7 @@ type ownEvent struct {
 	data            EventData
 	fire            wheel.FireEvent
 	retryToken      uint64
+	fenceToken      uint64
 	inspectCh       chan ownInspect
 }
 
@@ -181,6 +191,7 @@ type ownConfig struct {
 	loadTimeout   time.Duration
 	queryTimeout  time.Duration
 	resignTimeout time.Duration
+	fenceRepo     execution.ShardFenceRepository
 }
 
 type ownershipManager struct {
@@ -221,6 +232,7 @@ type ownershipManager struct {
 	activeCampaign int
 	activeMonitor  int
 	activeResign   int
+	activeFence    int
 	watchCancel    context.CancelFunc
 	initCoord      cluster.Coordinator
 	initSnap       cluster.MemberSnapshot
@@ -241,6 +253,11 @@ func newOwnershipManager(s *cacheSchedule2, cfg ownConfig, coord cluster.Coordin
 	}
 	if cfg.source == nil {
 		cfg.source = defaultTaskSource{}
+	}
+	if cfg.fenceRepo == nil {
+		// Missing fence persistence must fail closed: never mark a shard Owned
+		// without a successful MySQL primary activation.
+		cfg.fenceRepo = failClosedFenceRepo{}
 	}
 	m := &ownershipManager{
 		s:          s,
@@ -336,6 +353,8 @@ func (m *ownershipManager) handleEvent(ev ownEvent) {
 		m.applyMembersLocked(ev.snap)
 	case evCampaignResult:
 		m.handleCampaignResultLocked(ev)
+	case evFenceResult:
+		m.handleFenceResultLocked(ev)
 	case evLeaderLost:
 		m.handleLeaderLostLocked(ev)
 	case evSessionLost:
@@ -376,6 +395,7 @@ func (m *ownershipManager) handleEvent(ev ownEvent) {
 			activeCampaign: m.activeCampaign,
 			activeMonitor:  m.activeMonitor,
 			activeResign:   m.activeResign,
+			activeFence:    m.activeFence,
 			sessionGen:     m.sessionGen,
 			paused:         m.paused,
 			closing:        m.closing,
@@ -391,6 +411,7 @@ func (m *ownershipManager) handleEvent(ev ownEvent) {
 			res.stage = st.stage
 			res.retryBackoff = st.retryBackoff
 			res.overflowCount = st.overflowCount
+			res.fenceToken = st.fenceToken
 		}
 		m.mu.RLock()
 		res.owned = m.ownedMap[ev.shardID]
@@ -474,7 +495,9 @@ func (m *ownershipManager) setOwned(shardID int, v bool) {
 	} else {
 		delete(m.ownedMap, shardID)
 	}
+	owned := len(m.ownedMap)
 	m.mu.Unlock()
+	metrics.ShardOwned.Set(float64(owned))
 }
 
 func (m *ownershipManager) setEpoch(shardID int, epoch uint64) {
@@ -527,7 +550,7 @@ func (m *ownershipManager) releaseShardLocked(shardID int) cluster.ShardElection
 	if st == nil {
 		return nil
 	}
-	if st.state == shardOwned || st.state == shardLoading {
+	if st.state == shardOwned || st.state == shardLoading || st.state == shardActivating {
 		st.epoch++
 		m.setEpoch(shardID, st.epoch)
 		m.clearShardTasksLocked(st)
@@ -540,6 +563,11 @@ func (m *ownershipManager) releaseShardLocked(shardID int) cluster.ShardElection
 		st.monitorCancel()
 		st.monitorCancel = nil
 	}
+	if st.fenceCancel != nil {
+		st.fenceCancel()
+		st.fenceCancel = nil
+	}
+	st.fenceToken = 0
 	if st.retryTimer != nil {
 		st.retryTimer.Stop()
 		st.retryTimer = nil
@@ -637,7 +665,7 @@ func (m *ownershipManager) checkClosingDoneLocked() bool {
 	if !m.closing {
 		return false
 	}
-	if m.activeCampaign > 0 || m.activeMonitor > 0 || m.activeResign > 0 {
+	if m.activeCampaign > 0 || m.activeMonitor > 0 || m.activeResign > 0 || m.activeFence > 0 {
 		return false
 	}
 	return true
