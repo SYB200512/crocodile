@@ -24,49 +24,58 @@ const (
 
 // EtcdCoordinator 基于 etcd 的 Coordinator 实现。
 type EtcdCoordinator struct {
-	client   *clientv3.Client
-	session  *concurrency.Session
-	prefix   string
-	leaseTTL time.Duration
+	client   *clientv3.Client     // etcd 客户端
+	session  *concurrency.Session //session即带租约的会话
+	prefix   string               //所有key的根前缀
+	leaseTTL time.Duration        //记录配置传入的租约TTL
 }
 
 // NewEtcdCoordinator 创建连接并建立 Session，连接失败立即返回 error。
 func NewEtcdCoordinator(cfg Config) (*EtcdCoordinator, error) {
+	//检查配置Endpoints(即etcd集群地址列表)是否为空
 	if len(cfg.Endpoints) == 0 {
 		return nil, errors.New("cluster: endpoints must not be empty")
 	}
+	//检查配置DialTimeout(即etcd连接超时时间)是否为空
 	dialTimeout := time.Duration(cfg.DialTimeout) * time.Millisecond
 	if dialTimeout <= 0 {
 		dialTimeout = defaultDialTimeout
 	}
+	//检查配置LeaseTTL(即租约TTL)是否为空
 	leaseTTL := time.Duration(cfg.LeaseTTL) * time.Millisecond
 	if leaseTTL <= 0 {
 		leaseTTL = defaultLeaseTTL
 	}
+	//检查配置KeyPrefix(即所有key的根前缀)是否为空
 	prefix := cfg.KeyPrefix
 	if prefix == "" {
 		prefix = defaultKeyPrefix
 	}
 	prefix = strings.TrimSuffix(prefix, "/")
 
+	//创建etcd客户端，连接etcd集群
 	client, err := clientv3.New(clientv3.Config{
-		Endpoints:   cfg.Endpoints,
-		DialTimeout: dialTimeout,
+		Endpoints:   cfg.Endpoints, //etcd集群地址列表
+		DialTimeout: dialTimeout,   //etcd连接超时时间
 	})
 	if err != nil {
 		return nil, fmt.Errorf("cluster: create etcd client failed: %w", err)
 	}
+	//设置超时时间，检查etcd集群是否健康
 	checkCtx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	//向etcd集群发送健康检查请求
 	_, err = client.Get(checkCtx, prefix+"/_health")
 	cancel()
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("cluster: connect etcd failed: %w", err)
 	}
+	//先新建ttlSec，将leaseTTL转换为秒级(ttlSec代表租约的过期时间，单位为秒)
 	ttlSec := int(leaseTTL / time.Second)
 	if ttlSec < 1 {
 		ttlSec = int(minLeaseTTL / time.Second)
 	}
+	//创建etcd会话，设置租约过期时间为ttlSec秒
 	session, err := concurrency.NewSession(client, concurrency.WithTTL(ttlSec))
 	if err != nil {
 		_ = client.Close()
@@ -80,14 +89,17 @@ func NewEtcdCoordinator(cfg Config) (*EtcdCoordinator, error) {
 	}, nil
 }
 
+// 绑定在EtcdCoordinator实例上的方法，用于生成成员key的前缀
 func (c *EtcdCoordinator) memberPrefix() string {
 	return c.prefix + "/members/"
 }
 
+// 绑定在EtcdCoordinator实例上的方法，用于生成成员key的完整路径
 func (c *EtcdCoordinator) memberKey(inst Member) string {
 	return c.memberPrefix() + inst.NodeID + "/" + inst.InstanceID
 }
 
+// 绑定在EtcdCoordinator实例上的方法，用于注册当前实例成员到etcd集群
 // Register 使用 Session 租约写入当前实例成员 Key。
 func (c *EtcdCoordinator) Register(ctx context.Context, inst Member) error {
 	if inst.NodeID == "" || inst.InstanceID == "" {
@@ -104,7 +116,7 @@ func (c *EtcdCoordinator) Register(ctx context.Context, inst Member) error {
 	return nil
 }
 
-// Unregister 仅删除自己的成员 Key，不影响同 nodeID 的其他实例。
+// Unregister 仅删除自己的成员 Key，不影响同 nodeID 的其他实例。参数inst
 func (c *EtcdCoordinator) Unregister(ctx context.Context, inst Member) error {
 	if inst.NodeID == "" || inst.InstanceID == "" {
 		return errors.New("cluster: nodeID and instanceID must not be empty")
@@ -118,10 +130,12 @@ func (c *EtcdCoordinator) Unregister(ctx context.Context, inst Member) error {
 
 // Snapshot 获取当前存活成员完整快照及 etcd Revision。
 func (c *EtcdCoordinator) Snapshot(ctx context.Context) (MemberSnapshot, error) {
+	//向etcd集群发送获取成员前缀的所有key请求，resp表示响应结果
 	resp, err := c.client.Get(ctx, c.memberPrefix(), clientv3.WithPrefix())
 	if err != nil {
 		return MemberSnapshot{}, fmt.Errorf("cluster: snapshot members failed: %w", err)
 	}
+	//遍历响应结果，将每个key的value反序列化为Member结构体
 	members := make([]Member, 0, len(resp.Kvs))
 	for _, kv := range resp.Kvs {
 		var m Member
@@ -167,6 +181,7 @@ func (c *EtcdCoordinator) Watch(ctx context.Context, fromRev int64) (<-chan Memb
 	return out, nil
 }
 
+// 绑定在EtcdCoordinator实例上的方法，用于监听成员前缀的更新
 func (c *EtcdCoordinator) watchLoop(ctx context.Context, watchRev int64, out chan<- MemberUpdate) {
 	defer close(out)
 	prefix := c.memberPrefix()

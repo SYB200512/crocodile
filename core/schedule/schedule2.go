@@ -1082,7 +1082,7 @@ Check:
 	return alarmerr
 }
 
-// cacheSchedule2 save task status
+// cacheSchedule2 缓存调度器，用于缓存任务状态和执行任务。
 type cacheSchedule2 struct {
 	sync.RWMutex
 	redis    *redis.Client
@@ -1153,6 +1153,7 @@ func (s *cacheSchedule2) isOwnedShard(taskID string) bool {
 // 初始化任务缓存，从数据库中获取已存在的任务
 // 返回值为error类型，如果初始化成功，返回nil，否则返回错误信息
 func Init2() error {
+	//查看是否开启了etcd模式，开启则需要校验etcd配置是否正确
 	if config.CoreConf.Schedule.Etcd.Enable {
 		if err := validateEtcdConfig(); err != nil {
 			log.Error("invalid etcd config", zap.Error(err))
@@ -1171,11 +1172,14 @@ func Init2() error {
 		return err
 	}
 
+	//初始化逻辑分片器,用于任务分片，将任务分片到不同的节点上
 	var sharder *shard.Sharder
 	if !config.CoreConf.Schedule.Etcd.Enable {
 		// 初始化逻辑分片器：根据静态节点配置建立 Master 一致性哈希环。
 		// 未配置 nodeid（且无节点列表）时返回 nil，表示单节点/不分片模式。
 		var serr error
+		//建立逻辑分片器，将任务分片到不同的节点上
+		//根据任务ID计算任务所属的分片，然后根据分片所属的节点，将任务分片到不同的节点上
 		sharder, serr = buildSharder()
 		if serr != nil {
 			log.Error("build sharder failed", zap.Error(serr))
@@ -1183,20 +1187,22 @@ func Init2() error {
 		}
 	}
 
-	//任务缓存管理器，用于存储任务状态，其实就是一个map，key为任务ID，value为任务结构体
+	//任务调度器，用于管理任务状态转换生命周期的缓存和执行，其实就是一个map，key为任务ID，value为任务结构体
 	Cron2 = &cacheSchedule2{
 		ts:      make(map[string]*task2),
 		redis:   client,
-		tw:      wheel.New(scheduleFireChanSize()),
-		pool:    pool.New(scheduleWorkerNum(), scheduleFireChanSize()),
-		stopCh:  make(chan struct{}),
-		sharder: sharder,
-		nodeID:  config.CoreConf.Schedule.NodeID,
-		runFunc: func(t *task2, trigger define.Trigger) { t.StartRun(trigger) },
+		tw:      wheel.New(scheduleFireChanSize()),                              //时间轮，用于触发任务运行
+		pool:    pool.New(scheduleWorkerNum(), scheduleFireChanSize()),          //任务执行池
+		stopCh:  make(chan struct{}),                                            //停止通道，用于停止任务执行池和时间轮
+		sharder: sharder,                                                        //逻辑分片器，用于任务分片
+		nodeID:  config.CoreConf.Schedule.NodeID,                                //当前节点ID
+		runFunc: func(t *task2, trigger define.Trigger) { t.StartRun(trigger) }, //执行触发事件的函数，默认调用 task.StartRun；测试可注入
 	}
+	//设置任务执行池的panic处理函数，用于处理任务执行池中的panic异常
 	Cron2.pool.SetPanicHandler(func(r interface{}) {
 		log.Error("schedule pool worker panic", zap.Any("panic", r))
 	})
+	//设置时间轮的跳转处理函数，用于处理时间轮的跳转异常
 	Cron2.tw.SetClockJumpHandler(func(steps int64) {
 		log.Warn("schedule clock jump forward", zap.Int64("steps", steps))
 	})
@@ -1206,9 +1212,10 @@ func Init2() error {
 	})
 	// 启动内部执行池、时间轮和触发事件消费协程
 	Cron2.pool.Start()
+	//启动时间轮，用于触发任务运行
 	Cron2.tw.Start()
 
-	// 设置查询超时时间
+	// 设置查询超时时间的上下文，用于查询数据库时的超时时间
 	ctx, cancel := context.WithTimeout(context.Background(),
 		config.CoreConf.Server.DB.MaxQueryTime.Duration)
 	defer cancel()
@@ -1222,13 +1229,16 @@ func Init2() error {
 		log.Debug("Crocodile is Not Install")
 		return nil
 	}
+	//如果开启了etcd模式，进行一系列操作，初始化etcd模式
 	if config.CoreConf.Schedule.Etcd.Enable {
-		// 先初始化 own，再启动 Fire 消费协程，避免并发读写 s.own。
+		//切换到etcd动态成员，每个shard独立选主,epoch版本隔离，并讲构造的所有权管理器挂载到Cron2.own中
 		if err := Cron2.startEtcdMode(); err != nil {
 			log.Error("start etcd mode failed", zap.Error(err))
 			return err
 		}
+		//Add
 		Cron2.wg.Add(1)
+		//启动Fire消费协程，用于消费任务触发事件
 		go Cron2.consumeFire()
 		// 停机恢复补跑：在 Fire 消费协程之后启动，避免与正常调度争抢初始化。
 		Cron2.startMisfireRecovery()
@@ -1265,6 +1275,9 @@ func Init2() error {
 // buildSharder 根据调度配置构建分片器。
 func buildSharder() (*shard.Sharder, error) {
 	cfg := config.CoreConf.Schedule
+	//根据配置创建分片器，需要配置节点ID、节点列表、分片数量、虚拟节点数量
+	//分片数量：每个节点负责的分片数量
+	//虚拟节点数量：每个节点负责的虚拟节点数量
 	return newSharderFromConfig(cfg.NodeID, cfg.Nodes, cfg.ShardCount, cfg.NodeVirtuals)
 }
 
@@ -1272,9 +1285,11 @@ func buildSharder() (*shard.Sharder, error) {
 // 仅当 nodeID 与 nodes 均为空时返回 nil（单节点/不分片兼容模式，加载全部任务）；
 // 其余情况一律走 NewSharder 严格校验，配置错误返回 error，绝不静默退化为 nil。
 func newSharderFromConfig(nodeID string, nodes []string, shardCount, nodeVirtuals int) (*shard.Sharder, error) {
+	//如果节点ID和节点列表都为空，返回nil，表示单节点/不分片兼容模式，加载全部任务
 	if nodeID == "" && len(nodes) == 0 {
 		return nil, nil
 	}
+	//NewSharder 创建分片器，参数为Config结构体，
 	return shard.NewSharder(shard.Config{
 		NodeID:       nodeID,
 		Nodes:        nodes,

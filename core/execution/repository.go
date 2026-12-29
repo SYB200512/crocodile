@@ -13,8 +13,8 @@ import (
 	"github.com/labulaka521/crocodile/core/metrics"
 )
 
-// RootExecutionRepository persists crocodile_task_execution rows and is the
-// atomic authority for idempotency via uk_root_idempotency.
+// RootExecutionRepository 持久化 crocodile_task_execution 表的行数据，
+// 并借助 uk_root_idempotency 唯一键作为幂等性的原子权威来源。
 type RootExecutionRepository interface {
 	Insert(ctx context.Context, root *RootExecution) error
 	InsertTx(ctx context.Context, tx *sql.Tx, root *RootExecution) error
@@ -25,8 +25,8 @@ type RootExecutionRepository interface {
 	RequestRootCancel(ctx context.Context, rootExecutionID, reason string) (bool, error)
 }
 
-// NodeExecutionRepository persists crocodile_node_execution, which is also the
-// shared Worker execution ledger.
+// NodeExecutionRepository 持久化 crocodile_node_execution 表的行数据，
+// 该表同时也是 Worker 共享的执行台账。
 type NodeExecutionRepository interface {
 	Insert(ctx context.Context, node *NodeExecution) error
 	InsertTx(ctx context.Context, tx *sql.Tx, node *NodeExecution) error
@@ -36,7 +36,7 @@ type NodeExecutionRepository interface {
 	ListByRoot(ctx context.Context, rootExecutionID string) ([]NodeExecution, error)
 	DispatchNode(ctx context.Context, nodeExecutionID string, ownerToken uint64, owner, preferredWorker string) (bool, error)
 	RedispatchNode(ctx context.Context, nodeExecutionID string, ownerToken uint64, preferredWorker string) (bool, error)
-	// Worker shared execution ledger (phase 5 batch 4).
+	// Worker 共享执行台账（第五阶段第 4 批）。
 	AcceptNode(ctx context.Context, req NodeAcceptRequest) (AcceptDecision, error)
 	ResolveAcceptCommit(ctx context.Context, req NodeAcceptRequest) (AcceptDecision, error)
 	FinishNode(ctx context.Context, req NodeFinishRequest) (bool, error)
@@ -47,35 +47,34 @@ type NodeExecutionRepository interface {
 	MarkWorkerInterrupted(ctx context.Context, workerID, newRunID string) (int64, error)
 }
 
-// ShardFenceRepository persists and locks crocodile_shard_fence on the MySQL
-// primary. It is never backed by a read replica or local cache.
+// ShardFenceRepository 在 MySQL 主库上持久化并加锁 crocodile_shard_fence 表。
+// 它绝不使用只读副本或本地缓存作为数据来源。
 type ShardFenceRepository interface {
 	Activate(ctx context.Context, shardID int, token uint64, ownerNode, ownerInstance string) (bool, error)
 	Get(ctx context.Context, shardID int) (*ShardFence, error)
 	LockAndCheck(ctx context.Context, tx *sql.Tx, shardID int, token uint64) error
 }
 
-// MySQLRootExecutionRepo is the MySQL primary implementation.
+// MySQLRootExecutionRepo 是基于 MySQL 主库的实现。
 type MySQLRootExecutionRepo struct{}
 
-// NewMySQLRootExecutionRepo creates a Root repository.
+// NewMySQLRootExecutionRepo 创建 Root 执行仓库。
 func NewMySQLRootExecutionRepo() *MySQLRootExecutionRepo { return &MySQLRootExecutionRepo{} }
 
-// MySQLNodeExecutionRepo is the MySQL primary implementation.
+// MySQLNodeExecutionRepo 是基于 MySQL 主库的实现。
 type MySQLNodeExecutionRepo struct{}
 
-// NewMySQLNodeExecutionRepo creates a Node repository.
+// NewMySQLNodeExecutionRepo 创建 Node 执行仓库。
 func NewMySQLNodeExecutionRepo() *MySQLNodeExecutionRepo { return &MySQLNodeExecutionRepo{} }
 
-// MySQLShardFenceRepo is the MySQL primary implementation.
+// MySQLShardFenceRepo 是基于 MySQL 主库的实现。
 type MySQLShardFenceRepo struct{}
 
-// NewMySQLShardFenceRepo creates a Shard fence repository.
+// NewMySQLShardFenceRepo 创建分片 fence 仓库。
 func NewMySQLShardFenceRepo() *MySQLShardFenceRepo { return &MySQLShardFenceRepo{} }
 
-// WithMasterTx runs fn in a transaction on the configured MySQL connection
-// after confirming the connection is not read-only. Any failure or commit
-// error rolls back or leaves the transaction uncommitted (fail-closed).
+// WithMasterTx 在确认连接不是只读之后，于已配置的 MySQL 连接上以事务方式执行 fn。
+// 执行失败会回滚，提交失败则让事务保持未提交状态（fail-closed，失败即拒绝）。
 func WithMasterTx(ctx context.Context, fn func(tx *sql.Tx) error) (err error) {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
@@ -83,9 +82,8 @@ func WithMasterTx(ctx context.Context, fn func(tx *sql.Tx) error) (err error) {
 	}
 	defer conn.Close()
 
-	// Explicitly mark the next transaction as READ WRITE on the same pinned
-	// primary connection checked above, so locking reads and writes cannot be
-	// silently routed to a read-only session (design 9.6).
+	// 在上面已校验过的主库连接上，显式把下一个事务标记为 READ WRITE，
+	// 这样加锁读和写操作就不会被静默路由到只读会话（设计 9.6）。
 	if _, err := conn.ExecContext(ctx, "SET TRANSACTION READ WRITE"); err != nil {
 		return storeUnavailable("set transaction read write", err)
 	}
@@ -106,17 +104,15 @@ func WithMasterTx(ctx context.Context, fn func(tx *sql.Tx) error) (err error) {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		// Mark commit failures explicitly: the server may have committed the
-		// transaction even though the client never received the response.
-		// Callers that read back by durable identity must reconcile before
-		// reporting failure (design 7.6 / test 38).
+		// 显式标记提交失败：即使客户端没有收到响应，服务器也可能已经提交了事务。
+		// 依赖持久化标识回读的调用方必须先做对账，再报告失败（设计 7.6 / 测试 38）。
 		return fmt.Errorf("%w: %w", storeUnavailable("commit transaction", err), errTxCommitOutcomeUnknown)
 	}
 	return nil
 }
 
-// errTxCommitOutcomeUnknown marks errors returned by COMMIT where the client
-// cannot determine whether MySQL committed or rolled back the transaction.
+// errTxCommitOutcomeUnknown 标记 COMMIT 返回的错误：此时客户端无法判断
+// MySQL 究竟已提交还是回滚了该事务。
 var errTxCommitOutcomeUnknown = errors.New("execution: transaction commit outcome unknown")
 
 func acquireMasterConn(ctx context.Context) (*sql.Conn, error) {
@@ -163,8 +159,7 @@ func classifyRootDuplicate(err error) error {
 	if strings.Contains(msg, "uk_root_idempotency") {
 		return ErrIdempotencyKeyConflict
 	}
-	// Primary key duplicate or any unexpected duplicate on this table must not
-	// be silently merged; fail closed.
+	// 主键重复或该表上任何预期之外的重复都不能被静默合并，必须 fail-closed。
 	return ErrRootExecutionIDConflict
 }
 
@@ -217,14 +212,14 @@ func validateNodeForInsert(node *NodeExecution) error {
 	return ValidateTaskID(node.TaskID)
 }
 
-// Insert writes a Root row in its own master transaction.
+// Insert 在独立的主库事务中写入一行 Root 记录。
 func (r *MySQLRootExecutionRepo) Insert(ctx context.Context, root *RootExecution) error {
 	return WithMasterTx(ctx, func(tx *sql.Tx) error {
 		return r.InsertTx(ctx, tx, root)
 	})
 }
 
-// InsertTx writes a Root row in the caller's master transaction.
+// InsertTx 在调用方提供的主库事务中写入一行 Root 记录。
 func (r *MySQLRootExecutionRepo) InsertTx(ctx context.Context, tx *sql.Tx, root *RootExecution) error {
 	if err := validateRootForInsert(root); err != nil {
 		return err
@@ -267,10 +262,10 @@ func (r *MySQLRootExecutionRepo) InsertTx(ctx context.Context, tx *sql.Tx, root 
 	if err != nil {
 		if classified := classifyRootDuplicate(err); classified != nil {
 			if classified == ErrRootExecutionIDConflict {
-				// MySQL reports the PRIMARY key first for an exact duplicate row.
-				// Confirm whether the same binary idempotency key already exists;
-				// only a true key match maps to the designed idempotency conflict,
-				// otherwise the primary collision remains fail-closed.
+				// 完全重复的行，MySQL 会优先报主键冲突。
+				// 这里回查同一个二进制幂等键是否已存在；
+				// 只有确实是同一个键才映射为设计中的幂等冲突，
+				// 否则仍按主键冲突 fail-closed。
 				if existing, lookupErr := GetByIdempotencyKeyTx(ctx, tx, root.IdempotencyKey, false); lookupErr == nil &&
 					existing.RootExecutionID == root.RootExecutionID {
 					return ErrIdempotencyKeyConflict
@@ -290,7 +285,7 @@ func (r *MySQLRootExecutionRepo) InsertTx(ctx context.Context, tx *sql.Tx, root 
 	return nil
 }
 
-// Get reads a Root row from the writable primary.
+// Get 从可写主库读取一行 Root 记录。
 func (r *MySQLRootExecutionRepo) Get(ctx context.Context, rootExecutionID string) (*RootExecution, error) {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
@@ -300,7 +295,7 @@ func (r *MySQLRootExecutionRepo) Get(ctx context.Context, rootExecutionID string
 	return scanRoot(conn.QueryRowContext(ctx, selectRootSQL+" WHERE root_execution_id = ?", rootExecutionID))
 }
 
-// GetTx reads a Root row in the caller's transaction; forUpdate adds FOR UPDATE.
+// GetTx 在调用方的事务中读取一行 Root 记录；forUpdate 为 true 时追加 FOR UPDATE。
 func (r *MySQLRootExecutionRepo) GetTx(ctx context.Context, tx *sql.Tx, rootExecutionID string, forUpdate bool) (*RootExecution, error) {
 	query := selectRootSQL + " WHERE root_execution_id = ?"
 	if forUpdate {
@@ -309,7 +304,7 @@ func (r *MySQLRootExecutionRepo) GetTx(ctx context.Context, tx *sql.Tx, rootExec
 	return scanRoot(tx.QueryRowContext(ctx, query, rootExecutionID))
 }
 
-// GetByIdempotencyKey reads an existing Root by exact binary key on the primary.
+// GetByIdempotencyKey 在主库上按精确的二进制幂等键读取已存在的 Root 记录。
 func (r *MySQLRootExecutionRepo) GetByIdempotencyKey(ctx context.Context, key []byte) (*RootExecution, error) {
 	if len(key) == 0 {
 		return nil, ErrInvalidIdentity
@@ -322,8 +317,8 @@ func (r *MySQLRootExecutionRepo) GetByIdempotencyKey(ctx context.Context, key []
 	return GetByIdempotencyKeyTx(ctx, conn, key, false)
 }
 
-// GetByIdempotencyKeyTx is the transaction-scoped exact binary-key read.
-// key is bound directly as []byte so InnoDB compares bytes without collation.
+// GetByIdempotencyKeyTx 是事务作用域内的精确二进制键读取。
+// key 直接以 []byte 绑定，使 InnoDB 按字节比较而不受字符集排序规则影响。
 func GetByIdempotencyKeyTx(ctx context.Context, q rowQuerier, key []byte, forUpdate bool) (*RootExecution, error) {
 	if len(key) == 0 {
 		return nil, ErrInvalidIdentity
@@ -335,7 +330,7 @@ func GetByIdempotencyKeyTx(ctx context.Context, q rowQuerier, key []byte, forUpd
 	return scanRoot(q.QueryRowContext(ctx, query, key))
 }
 
-// GetByIdempotencyKeyTx is the repository method form of the exact binary read.
+// GetByIdempotencyKeyTx 是精确二进制键读取的仓库方法形式。
 func (r *MySQLRootExecutionRepo) GetByIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, key []byte, forUpdate bool) (*RootExecution, error) {
 	return GetByIdempotencyKeyTx(ctx, tx, key, forUpdate)
 }
@@ -410,14 +405,14 @@ func scanRoot(row nodeScanner) (*RootExecution, error) {
 	return &root, nil
 }
 
-// Insert writes a Node row (shared ledger) in its own master transaction.
+// Insert 在独立的主库事务中写入一行 Node 记录（共享执行台账）。
 func (r *MySQLNodeExecutionRepo) Insert(ctx context.Context, node *NodeExecution) error {
 	return WithMasterTx(ctx, func(tx *sql.Tx) error {
 		return r.InsertTx(ctx, tx, node)
 	})
 }
 
-// InsertTx writes a Node row in the caller's master transaction.
+// InsertTx 在调用方提供的主库事务中写入一行 Node 记录。
 func (r *MySQLNodeExecutionRepo) InsertTx(ctx context.Context, tx *sql.Tx, node *NodeExecution) error {
 	if err := validateNodeForInsert(node); err != nil {
 		return err
@@ -462,7 +457,7 @@ func (r *MySQLNodeExecutionRepo) InsertTx(ctx context.Context, tx *sql.Tx, node 
 	return nil
 }
 
-// Get reads a Node row from the writable primary.
+// Get 从可写主库读取一行 Node 记录。
 func (r *MySQLNodeExecutionRepo) Get(ctx context.Context, nodeExecutionID string) (*NodeExecution, error) {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
@@ -472,7 +467,7 @@ func (r *MySQLNodeExecutionRepo) Get(ctx context.Context, nodeExecutionID string
 	return scanNode(conn.QueryRowContext(ctx, selectNodeSQL+" WHERE node_execution_id = ?", nodeExecutionID))
 }
 
-// GetTx reads a Node row in the caller's transaction; forUpdate adds FOR UPDATE.
+// GetTx 在调用方的事务中读取一行 Node 记录；forUpdate 为 true 时追加 FOR UPDATE。
 func (r *MySQLNodeExecutionRepo) GetTx(ctx context.Context, tx *sql.Tx, nodeExecutionID string, forUpdate bool) (*NodeExecution, error) {
 	query := selectNodeSQL + " WHERE node_execution_id = ?"
 	if forUpdate {
@@ -481,7 +476,7 @@ func (r *MySQLNodeExecutionRepo) GetTx(ctx context.Context, tx *sql.Tx, nodeExec
 	return scanNode(tx.QueryRowContext(ctx, query, nodeExecutionID))
 }
 
-// GetByPath reads a Node by uk_node_path.
+// GetByPath 按 uk_node_path 唯一键读取一行 Node 记录。
 func (r *MySQLNodeExecutionRepo) GetByPath(ctx context.Context, rootExecutionID, nodePath string, nodeRetrySeq int) (*NodeExecution, error) {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
@@ -493,7 +488,7 @@ func (r *MySQLNodeExecutionRepo) GetByPath(ctx context.Context, rootExecutionID,
 		rootExecutionID, nodePath, nodeRetrySeq))
 }
 
-// ListByRoot lists all nodes of a Root deterministically by NodeExecutionID.
+// ListByRoot 按 NodeExecutionID 排序，确定性地列出某个 Root 下的所有 Node 记录。
 func (r *MySQLNodeExecutionRepo) ListByRoot(ctx context.Context, rootExecutionID string) ([]NodeExecution, error) {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
@@ -591,9 +586,9 @@ func scanNodeRows(scanner nodeScanner) (*NodeExecution, error) {
 	return &node, nil
 }
 
-// Activate advances crocodile_shard_fence.current_token only when the stored
-// token is strictly lower. Missing rows are inserted. It always runs on the
-// writable MySQL primary and returns false on any CAS/insert failure.
+// Activate 仅当库中已存的 token 严格更小时，才推进 crocodile_shard_fence.current_token，
+// 同时记录 owner_node_id / owner_instance / activated_at。行不存在时执行插入。
+// 该操作始终运行在可写 MySQL 主库上，任何 CAS 或插入失败都返回 false。
 func (r *MySQLShardFenceRepo) Activate(ctx context.Context, shardID int, token uint64, ownerNode, ownerInstance string) (bool, error) {
 	if shardID < 0 {
 		return false, fmt.Errorf("execution: invalid shard id %d", shardID)
@@ -628,9 +623,9 @@ func (r *MySQLShardFenceRepo) Activate(ctx context.Context, shardID int, token u
 		err = tx.QueryRowContext(ctx,
 			`SELECT current_token FROM crocodile_shard_fence WHERE shard_id = ? FOR UPDATE`, shardID).Scan(&current)
 		if err == nil {
-			// Existing row has current_token >= requested token. Confirm by
-			// exact read only when the same owner already activated this token
-			// (commit-result-unknown retry); otherwise fail-closed.
+			// 已存在的行 current_token >= 请求的 token。只有当同一个 owner
+			// 之前已经激活过该 token（提交结果未知时的重试）才做精确回读确认，
+			// 否则 fail-closed。
 			activated, err = confirmExistingFence(ctx, tx, shardID, token, ownerNode, ownerInstance)
 			return err
 		}
@@ -644,8 +639,8 @@ func (r *MySQLShardFenceRepo) Activate(ctx context.Context, shardID int, token u
 			shardID, token, ownerNode, ownerInstance, now, now)
 		if err != nil {
 			if mysqlErr, ok := err.(*mysql.MySQLError); ok && mysqlErr.Number == 1062 {
-				// Conflict: read back and confirm only an exact same-owner/token
-				// activation, never claim another owner's higher token.
+				// 冲突：回读并仅确认「同一 owner、同一 token」的激活结果，
+				// 绝不去认领其他 owner 更高的 token。
 				activated, err = confirmExistingFence(ctx, tx, shardID, token, ownerNode, ownerInstance)
 				return err
 			}
@@ -680,7 +675,7 @@ func confirmExistingFence(ctx context.Context, tx *sql.Tx, shardID int, token ui
 	return false, nil
 }
 
-// Get reads the authoritative fence row from the writable primary.
+// Get 从可写主库读取权威的 fence 行。
 func (r *MySQLShardFenceRepo) Get(ctx context.Context, shardID int) (*ShardFence, error) {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
@@ -690,7 +685,7 @@ func (r *MySQLShardFenceRepo) Get(ctx context.Context, shardID int) (*ShardFence
 	return GetShardFenceTx(ctx, conn, shardID, false)
 }
 
-// LockAndCheck locks the shard fence row in tx and verifies token == current.
+// LockAndCheck 在事务中锁定该分片的 fence 行，并校验 token == current_token。
 func (r *MySQLShardFenceRepo) LockAndCheck(ctx context.Context, tx *sql.Tx, shardID int, token uint64) error {
 	fence, err := GetShardFenceTx(ctx, tx, shardID, true)
 	if err != nil {
@@ -711,7 +706,7 @@ func (r *MySQLShardFenceRepo) LockAndCheck(ctx context.Context, tx *sql.Tx, shar
 	}
 }
 
-// GetShardFenceTx reads or locks a fence row in the caller's transaction.
+// GetShardFenceTx 在调用方的事务中读取或锁定一行 fence 记录。
 func GetShardFenceTx(ctx context.Context, q rowQuerier, shardID int, forUpdate bool) (*ShardFence, error) {
 	query := `SELECT shard_id, current_token, owner_node_id, owner_instance, activated_at, updated_at
 	          FROM crocodile_shard_fence WHERE shard_id = ?`

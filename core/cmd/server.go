@@ -50,9 +50,12 @@ func Server() *cobra.Command {
 				log.Fatal("InitDb failed", zap.Error(err))
 			}
 			// 应用第五阶段数据库迁移；失败则 fail-closed 拒绝启动
+			//首先创建一个附带超时取消的上下文ctx，超时时间为MaxQueryTime.Duration
 			migrateCtx, migrateCancel := context.WithTimeout(context.Background(),
 				config.CoreConf.Server.DB.MaxQueryTime.Duration)
+			//方法applyPhase5Migration，应用第五阶段数据库迁移，返回值为error类型，如果应用成功，返回nil，否则返回错误信息
 			err = execution.ApplyPhase5Migration(migrateCtx)
+			//取消迁移上下文，释放资源
 			migrateCancel()
 			if err != nil {
 				log.Fatal("ApplyPhase5Migration failed", zap.Error(err))
@@ -60,6 +63,7 @@ func Server() *cobra.Command {
 			// 复用 P6 主库可写探测：迁移完成后确认当前连接为可写主库（非 read_only）。
 			probeCtx, probeCancel := context.WithTimeout(context.Background(),
 				config.CoreConf.Server.DB.MaxQueryTime.Duration)
+			//方法CheckWritablePrimary，检查当前连接是否为可写主库，返回值为error类型，如果检查成功，返回nil，否则返回错误信息
 			err = execution.CheckWritablePrimary(probeCtx)
 			probeCancel()
 			if err != nil {
@@ -71,7 +75,7 @@ func Server() *cobra.Command {
 			go version.CheckLatest() // check new version
 		},
 		PostRunE: func(cmd *cobra.Command, args []string) error {
-			//获取监听器
+			//获取监听器，这里本质就是获取ip:port，用于监听HTTP和gRPC请求
 			lis, err := router.GetListen(define.Server)
 			if err != nil {
 				log.Fatal("listen failed", zap.Error(err))

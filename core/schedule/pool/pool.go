@@ -32,7 +32,7 @@ type Pool struct {
 	stopOnce      sync.Once
 	drainOnce     sync.Once
 	inflight      sync.WaitGroup // 跟踪已通过 stopping 检查、尚未完成发送的提交
-	wg            sync.WaitGroup // 跟踪 worker
+	wg            sync.WaitGroup // 跟踪 worker，确保所有 worker 都执行完毕
 
 	dropped int64
 	onPanic func(interface{})
@@ -62,6 +62,7 @@ func (p *Pool) SetPanicHandler(h func(interface{})) {
 // Start 启动 worker。
 func (p *Pool) Start() {
 	for i := 0; i < p.workers; i++ {
+		//worker启动前，先增加wg的计数，记录worker的数量，确保所有worker都可以执行完毕
 		p.wg.Add(1)
 		go p.worker()
 	}
@@ -131,12 +132,15 @@ func (p *Pool) Stop() {
 }
 
 func (p *Pool) worker() {
+	//首先减少wg的计数，确保所有worker都可以执行完毕
 	defer p.wg.Done()
 	for {
 		select {
+		//如果stopWorkersCh被关闭，说明池已停止，排空队列中的任务并退出
 		case <-p.stopWorkersCh:
 			p.drain()
 			return
+		//如果有任务入队，执行任务
 		case fn := <-p.queue:
 			if fn != nil {
 				p.safeRun(fn)
@@ -149,6 +153,8 @@ func (p *Pool) worker() {
 func (p *Pool) drain() {
 	for {
 		select {
+		//如果队列中没有任务，说明队列已排空，退出
+		//如果还有任务就执行任务，确保所有任务都可以执行完毕
 		case fn := <-p.queue:
 			if fn != nil {
 				p.safeRun(fn)
@@ -159,6 +165,7 @@ func (p *Pool) drain() {
 	}
 }
 
+// safeRun 安全执行任务，捕获 panic 并调用 onPanic 处理器。
 func (p *Pool) safeRun(fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -167,5 +174,6 @@ func (p *Pool) safeRun(fn func()) {
 			}
 		}
 	}()
+	//fn是任务函数，执行任务
 	fn()
 }

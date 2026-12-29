@@ -84,21 +84,23 @@ var phase5RequiredColumns = []requiredTableColumns{
 	},
 }
 
-// ApplyPhase5Migration applies all embedded phase 5 migrations on the
-// configured writable MySQL primary and verifies the resulting schema.
+// ApplyPhase5Migration 应用第五阶段数据库迁移，返回值为error类型，如果应用成功，返回nil，否则返回错误信息
 func ApplyPhase5Migration(ctx context.Context) error {
 	conn, err := acquireMasterConn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	//调用ApplyPhase5MigrationOnConn方法，应用第五阶段数据库迁移
+	//返回值为error类型，如果应用成功，返回nil，否则返回错误信息
 	return ApplyPhase5MigrationOnConn(ctx, conn)
 }
 
-// ApplyPhase5MigrationOnConn applies and verifies all embedded migrations using
-// conn. Files are applied in lexicographic order (forward-only). Callers must
-// provide a writable MySQL primary connection.
+// ApplyPhase5MigrationOnConn 应用第五阶段数据库迁移，返回值为error类型，如果应用成功，返回nil，否则返回错误信息
+// 方法参数ctx为上下文，用于取消迁移操作
+// 方法参数conn为数据库连接，用于执行迁移操作
 func ApplyPhase5MigrationOnConn(ctx context.Context, conn *sql.Conn) error {
+	//读取嵌入的第五阶段数据库迁移文件目录
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	if err != nil {
 		return fmt.Errorf("execution: read embedded migrations: %w", err)
