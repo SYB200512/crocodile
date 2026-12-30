@@ -259,31 +259,36 @@ func newOwnershipManager(s *cacheSchedule2, cfg ownConfig, coord cluster.Coordin
 		// without a successful MySQL primary activation.
 		cfg.fenceRepo = failClosedFenceRepo{}
 	}
+	//创建所有权管理器，用于管理分片的所有权状态和相关操作
 	m := &ownershipManager{
-		s:          s,
-		cfg:        cfg,
-		events:     make(chan ownEvent, 1024),
-		stopCh:     make(chan struct{}),
-		done:       make(chan struct{}),
-		loopDone:   make(chan struct{}),
-		ownedMap:   make(map[int]bool),
-		epochMap:   make(map[int]uint64),
-		shards:     make(map[int]*shardLocalState),
-		loadReqCh:  make(chan loadRequest, 1024),
-		queryReqCh: make(chan queryRequest, 2048),
-		initCoord:  coord,
-		initSnap:   snap,
+		s:          s,                              //任务调度器
+		cfg:        cfg,                            //ownership配置参数
+		events:     make(chan ownEvent, 1024),      //事件通道
+		stopCh:     make(chan struct{}),            //停止通道
+		done:       make(chan struct{}),            //完成通道
+		loopDone:   make(chan struct{}),            //循环完成通道
+		ownedMap:   make(map[int]bool),             //已拥有分片映射
+		epochMap:   make(map[int]uint64),           //分片epoch映射
+		shards:     make(map[int]*shardLocalState), //分片本地状态映射
+		loadReqCh:  make(chan loadRequest, 1024),   //加载请求通道
+		queryReqCh: make(chan queryRequest, 2048),  //查询请求通道
+		initCoord:  coord,                          //初始化协调器
+		initSnap:   snap,                           //初始化成员快照
 	}
 	return m
 }
 
+// Start 启动所有权管理器
 func (m *ownershipManager) Start() {
 	m.loaderCtx, m.loaderCancel = context.WithCancel(context.Background())
 	m.queryCtx, m.queryCancel = context.WithCancel(context.Background())
 	m.loaderDone = make(chan struct{})
 	m.queryDone = make(chan struct{})
+	//开启协程，用于处理加载请求和查询请求
 	go m.loaderLoop()
+	//开启协程，用于处理查询请求
 	go m.queryLoop()
+	//开启协程，用于处理事件循环
 	go m.loop()
 }
 

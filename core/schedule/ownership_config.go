@@ -74,7 +74,7 @@ func generateInstanceID(nodeID string) string {
 // startEtcdMode 启动 etcd 动态成员发现与分片选主模式。
 func (s *cacheSchedule2) startEtcdMode() error {
 	//创建etcd协调器，根据etcd集群配置创建
-	//封装了成员注册，watch,shard选举，fencing等操作
+	//管理etcd连接与会话，成员注册与发现，监听，分片选主，以及基于etcd事务的fencing token分配
 	coord, err := cluster.NewEtcdCoordinator(etcdClusterConfig())
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func (s *cacheSchedule2) startEtcdMode() error {
 		}, //工厂函数，ownershipManager 内部需要时再新建 etcd 协调器
 	}
 
-	//创建所有权管理器，组装调度器 s、配置、协调器、初始快照
+	//创建所有权管理器，组装调度器 s(任务调度器）、ownConfig配置、协调器、初始快照
 	m := newOwnershipManager(s, cfg, coord, snap)
 	//将所有权管理器赋值给调度器 s，用于后续的调度操作
 	s.own = m

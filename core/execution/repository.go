@@ -68,6 +68,7 @@ type MySQLNodeExecutionRepo struct{}
 func NewMySQLNodeExecutionRepo() *MySQLNodeExecutionRepo { return &MySQLNodeExecutionRepo{} }
 
 // MySQLShardFenceRepo 是基于 MySQL 主库的实现。
+// 实现 ShardFenceRepository 接口， 执行分片 fence 操作。
 type MySQLShardFenceRepo struct{}
 
 // NewMySQLShardFenceRepo 创建分片 fence 仓库。
