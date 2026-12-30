@@ -12,6 +12,7 @@ import (
 	"github.com/labulaka521/crocodile/common/log"
 	"github.com/labulaka521/crocodile/common/utils"
 	"github.com/labulaka521/crocodile/core/config"
+	"github.com/labulaka521/crocodile/core/execution"
 	"github.com/labulaka521/crocodile/core/utils/asset"
 	"github.com/labulaka521/crocodile/core/utils/define"
 	"go.uber.org/zap"
@@ -148,6 +149,16 @@ func StartInstall(ctx context.Context, username, password string) error {
 		time.Sleep(time.Second / 2)
 	}
 	log.Debug("Success Run All crocodile Sql")
+
+	// 安装流程创建完旧表后应用第五阶段迁移（含 ID 序列、执行状态表与日志扩展），
+	// 确保后续 AddUser 使用 MySQL 全局 ID 序列。
+	if err := execution.ApplyPhase5MigrationOnConn(ctx, conn); err != nil {
+		return fmt.Errorf("execution.ApplyPhase5MigrationOnConn failed: %w", err)
+	}
+	// 释放安装用连接，避免后续 GetID/AddUser 在同一连接池上额外申请连接造成自锁。
+	if err := conn.Close(); err != nil {
+		return fmt.Errorf("conn.Close failed: %w", err)
+	}
 
 	// create admin user
 	hashpassword, err := utils.GenerateHashPass(password)

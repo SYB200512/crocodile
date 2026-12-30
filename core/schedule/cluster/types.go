@@ -9,6 +9,17 @@ import (
 // ErrLeadershipLost 表示当前实例已不再持有某个分片的领导权。
 var ErrLeadershipLost = errors.New("cluster: leadership lost")
 
+// Fencing Token 分配失败时的 fail-closed 哨兵错误。
+var (
+	// ErrFenceTokenTxnConflict 表示 etcd Txn 的比较条件不满足（Leader Key
+	// CreateRevision 或 Fence Key ModRevision 已变化），不得使用旧 Token。
+	ErrFenceTokenTxnConflict = errors.New("cluster: fence token txn conflict")
+	// ErrFenceTokenCorrupt 表示 Fence Key 既存值不是规范十进制 uint64。
+	ErrFenceTokenCorrupt = errors.New("cluster: fence token value corrupt")
+	// ErrFenceTokenOverflow 表示 Fence Token 已达 uint64 上限，禁止回绕。
+	ErrFenceTokenOverflow = errors.New("cluster: fence token overflow")
+)
+
 // Member 表示一个存活的调度节点实例。
 type Member struct {
 	NodeID     string `json:"nodeID"`
@@ -53,6 +64,15 @@ type ShardElection interface {
 	// 先 Get Leader Key 确认值等于 value，再从 Get.Revision+1 Watch；
 	// Key 不存在、值变化、被删除或无法确认时返回 ErrLeadershipLost；ctx 取消返回 ctx.Err()。
 	WatchLeadership(ctx context.Context, value string) error
+	// AllocateFenceToken 必须在 Campaign 成功后调用。etcd 实现使用单个 Txn，
+	// 同时比较 Leader Key 的 CreateRevision 等于本次获胜 Revision 与 Fence Key
+	// 的 ModRevision 等于读取时版本，只有全部满足才原子递增并返回新 Token。
+	// 任何比较失败、数据损坏、溢出或 etcd 不可用均返回错误（fail-closed），
+	// 调用方不得进入 Owned。
+	AllocateFenceToken(ctx context.Context) (uint64, error)
+	// ConfirmLeadership 再次读取 Leader Key，确认当前 Value 与本次实例一致且
+	// CreateRevision 仍等于获胜 Revision；失败返回 ErrLeadershipLost。
+	ConfirmLeadership(ctx context.Context, value string) error
 }
 
 // Coordinator 组合成员发现与选主能力的协调器。

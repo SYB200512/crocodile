@@ -14,16 +14,16 @@ import (
 // VirtualNode 一致性哈希环上的虚拟节点。
 // Name 为虚拟节点名（如 "master-1-7"），Node 为真实节点 ID（如 "master-1"）。
 type VirtualNode struct {
-	Hash uint32
-	Name string
-	Node string
+	Hash uint32 //虚拟节点的哈希值，用于在一致性哈希环上定位
+	Name string //虚拟节点的名称，用于在日志中标识
+	Node string //真实节点的ID，用于在一致性哈希环上定位
 }
 
 // Ring 一致性哈希环，用于将 ShardID 映射到负责的 Master。
 // 使用 CRC32 计算位置，内部以有序切片保存虚拟节点并二分查找，保证确定性。
 type Ring struct {
-	virtuals int
-	nodes    []VirtualNode
+	virtuals int           //每个真实节点的虚拟节点数量，用于平衡负载
+	nodes    []VirtualNode //保存所有虚拟节点的有序切片，按哈希值升序排序，用于二分查找
 }
 
 // NewRing 创建一致性哈希环。virtuals 为每个真实节点的虚拟节点数量，<=0 时取 1。
@@ -44,6 +44,7 @@ func (r *Ring) Add(node string) {
 			Node: node,
 		})
 	}
+	//添加虚拟节点后，按哈希值升序排序
 	r.sort()
 }
 
@@ -66,13 +67,16 @@ func (r *Ring) Get(key string) (string, bool) {
 	if len(r.nodes) == 0 {
 		return "", false
 	}
+	//计算 key 的哈希值，用于在一致性哈希环上定位
 	hash := crc32.ChecksumIEEE([]byte(key))
+	//2：二分查找第一个 Hash >= 目标哈希 的虚拟节点
 	idx := sort.Search(len(r.nodes), func(i int) bool {
 		return r.nodes[i].Hash >= hash
 	})
 	if idx == len(r.nodes) {
 		idx = 0
 	}
+	//3：返回顺时针命中的真实节点 ID
 	return r.nodes[idx].Node, true
 }
 

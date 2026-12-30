@@ -65,6 +65,10 @@ func RegistryNewHost(ctx context.Context, req *pb.RegistryReq) (string, error) {
 		log.Info("Addr Already Registry", zap.String("addr", addr))
 		return "", nil
 	}
+	id, err := utils.GetID(ctx)
+	if err != nil {
+		return "", fmt.Errorf("utils.GetID failed: %w", err)
+	}
 	conn, err := db.GetConn(ctx)
 	if err != nil {
 		return "", fmt.Errorf("db.GetConn failed: %w", err)
@@ -75,7 +79,6 @@ func RegistryNewHost(ctx context.Context, req *pb.RegistryReq) (string, error) {
 		return "", fmt.Errorf("conn.PrepareContext failed: %w", err)
 	}
 	defer stmt.Close()
-	id := utils.GetID()
 	_, err = stmt.ExecContext(ctx,
 		id,
 		req.Hostname,

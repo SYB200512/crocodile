@@ -34,12 +34,12 @@ e = some(where (p.eft == allow))
 m = g(r.sub, p.sub) && keyMatch(r.obj, p.obj) && regexMatch(r.act, p.act)
 `
 	dbcfg := config.CoreConf.Server.DB
-	//根据modeltext创建casbin模型对象
+	//根据modeltext创建casbin模型对象，用于定义casbin的策略
 	m, err := model.NewModelFromString(modeltext)
 	if err != nil {
 		log.Panic("NewModelFromString Err", zap.Error(err))
 	}
-	//根据gormadapter创建数据库适配器对象
+	//根据gormadapter创建数据库适配器，用于去数据库中读取casbin的策略
 	a, err := gormadapter.NewAdapter(dbcfg.Drivename, dbcfg.Dsn, true)
 	if err != nil {
 		log.Panic("NewAdapter Err", zap.Error(err))

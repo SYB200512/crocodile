@@ -32,8 +32,14 @@ func Client() *cobra.Command {
 			}
 			config.Init(cfg)
 			mylog.Init()
+			if err := config.ValidateWorkerStartup(config.CoreConf); err != nil {
+				log.Fatal("production worker config check failed", zap.Error(err))
+			}
 			//初始化worker
 			schedule.InitWorker()
+			if !schedule.WorkerRuntimeReady() {
+				log.Fatal("worker startup self-check failed (MySQL writable primary / phase5 schema / spool)")
+			}
 		},
 		//
 		PostRunE: func(cmd *cobra.Command, args []string) error {

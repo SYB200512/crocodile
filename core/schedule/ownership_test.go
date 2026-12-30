@@ -2,11 +2,14 @@ package schedule
 
 import (
 	"context"
+	"database/sql"
+	"math"
 	"sort"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/labulaka521/crocodile/core/execution"
 	"github.com/labulaka521/crocodile/core/schedule/cluster"
 	"github.com/labulaka521/crocodile/core/schedule/shard"
 	"github.com/labulaka521/crocodile/core/utils/define"
@@ -28,16 +31,19 @@ type fakeMemberEntry struct {
 }
 
 type fakeCluster struct {
-	mu      sync.Mutex
-	members map[string]fakeMemberEntry
-	rev     int64
-	notify  chan struct{}
-	shards  map[int]*fakeShardState
+	mu          sync.Mutex
+	members     map[string]fakeMemberEntry
+	rev         int64
+	notify      chan struct{}
+	shards      map[int]*fakeShardState
+	fenceTokens map[int]uint64
 
-	campaignHook func(e *fakeElection, ctx context.Context, value string) error
-	resignHook   func(e *fakeElection, ctx context.Context) error
-	watchHook    func(e *fakeElection, ctx context.Context, value string) error
-	resignCalls  []fakeResignCall
+	campaignHook      func(e *fakeElection, ctx context.Context, value string) error
+	resignHook        func(e *fakeElection, ctx context.Context) error
+	watchHook         func(e *fakeElection, ctx context.Context, value string) error
+	allocateFenceHook func(e *fakeElection, ctx context.Context) (uint64, error)
+	confirmHook       func(e *fakeElection, ctx context.Context, value string) error
+	resignCalls       []fakeResignCall
 }
 
 type fakeShardState struct {
@@ -64,9 +70,10 @@ type fakeCoordinator struct {
 
 func newFakeCluster() *fakeCluster {
 	return &fakeCluster{
-		members: make(map[string]fakeMemberEntry),
-		notify:  make(chan struct{}),
-		shards:  make(map[int]*fakeShardState),
+		members:     make(map[string]fakeMemberEntry),
+		notify:      make(chan struct{}),
+		shards:      make(map[int]*fakeShardState),
+		fenceTokens: make(map[int]uint64),
 	}
 }
 
@@ -408,6 +415,58 @@ func (e *fakeElection) WatchLeadership(ctx context.Context, value string) error 
 	}
 }
 
+func (e *fakeElection) AllocateFenceToken(ctx context.Context) (uint64, error) {
+	cl := e.owner.c
+	cl.mu.Lock()
+	hook := cl.allocateFenceHook
+	cl.mu.Unlock()
+	if hook != nil {
+		return hook(e, ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if e.owner.isClosed() {
+		return 0, cluster.ErrLeadershipLost
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	sh := cl.shardLocked(e.shardID)
+	if e.value == "" || sh.leader != e {
+		return 0, cluster.ErrLeadershipLost
+	}
+	old := cl.fenceTokens[e.shardID]
+	if old == math.MaxUint64 {
+		return 0, cluster.ErrFenceTokenOverflow
+	}
+	next := old + 1
+	cl.fenceTokens[e.shardID] = next
+	return next, nil
+}
+
+func (e *fakeElection) ConfirmLeadership(ctx context.Context, value string) error {
+	cl := e.owner.c
+	cl.mu.Lock()
+	hook := cl.confirmHook
+	cl.mu.Unlock()
+	if hook != nil {
+		return hook(e, ctx, value)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if e.owner.isClosed() {
+		return cluster.ErrLeadershipLost
+	}
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	sh := cl.shardLocked(e.shardID)
+	if sh.leader != e || e.value != value {
+		return cluster.ErrLeadershipLost
+	}
+	return nil
+}
+
 func (c *fakeCluster) resignSnapshot() []fakeResignCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -539,6 +598,92 @@ func (f *fakeSource) GetByID(ctx context.Context, id string) (*define.GetTask, e
 	return &tcopy, nil
 }
 
+// ---------- fake shard fence repo ----------
+
+type fakeFenceRepo struct {
+	mu           sync.Mutex
+	tokens       map[int]uint64
+	activateErr  error
+	activateHook func(ctx context.Context, shardID int, token uint64, ownerNode, ownerInstance string) (bool, error)
+	activations  []fakeFenceActivation
+}
+
+type fakeFenceActivation struct {
+	ShardID       int
+	Token         uint64
+	OwnerNode     string
+	OwnerInstance string
+}
+
+func newFakeFenceRepo() *fakeFenceRepo {
+	return &fakeFenceRepo{tokens: make(map[int]uint64)}
+}
+
+func (r *fakeFenceRepo) Activate(ctx context.Context, shardID int, token uint64, ownerNode, ownerInstance string) (bool, error) {
+	r.mu.Lock()
+	hook := r.activateHook
+	err := r.activateErr
+	r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if hook != nil {
+		ok, herr := hook(ctx, shardID, token, ownerNode, ownerInstance)
+		if herr == nil && ok {
+			r.mu.Lock()
+			r.activations = append(r.activations, fakeFenceActivation{shardID, token, ownerNode, ownerInstance})
+			r.mu.Unlock()
+		}
+		return ok, herr
+	}
+	if err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if token <= r.tokens[shardID] {
+		return false, nil
+	}
+	r.tokens[shardID] = token
+	r.activations = append(r.activations, fakeFenceActivation{shardID, token, ownerNode, ownerInstance})
+	return true, nil
+}
+
+func (r *fakeFenceRepo) Get(ctx context.Context, shardID int) (*execution.ShardFence, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	token := r.tokens[shardID]
+	if token == 0 {
+		return nil, execution.ErrNotFound
+	}
+	return &execution.ShardFence{ShardID: shardID, CurrentToken: token}, nil
+}
+
+func (r *fakeFenceRepo) LockAndCheck(ctx context.Context, tx *sql.Tx, shardID int, token uint64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current := r.tokens[shardID]
+	if token < current {
+		return execution.ErrStaleFencingToken
+	}
+	if token > current {
+		return execution.ErrTokenNotActive
+	}
+	return nil
+}
+
+func (r *fakeFenceRepo) currentToken(shardID int) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tokens[shardID]
+}
+
+func (r *fakeFenceRepo) snapshotActivations() []fakeFenceActivation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]fakeFenceActivation(nil), r.activations...)
+}
+
 // ---------- harness ----------
 
 func newOwnNodeWithCoord(t *testing.T, cl *fakeCluster, coord *fakeCoordinator,
@@ -553,6 +698,7 @@ func newOwnNodeWithCoord(t *testing.T, cl *fakeCluster, coord *fakeCoordinator,
 		nodeVirtuals:  100,
 		source:        src,
 		resignTimeout: 200 * time.Millisecond,
+		fenceRepo:     newFakeFenceRepo(),
 		coordFactory: func() (cluster.Coordinator, error) {
 			return cl.newCoordinator(), nil
 		},

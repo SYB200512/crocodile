@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/labulaka521/crocodile/common/log"
+	"github.com/labulaka521/crocodile/core/metrics"
 	"github.com/labulaka521/crocodile/core/model"
 	"github.com/labulaka521/crocodile/core/utils/define"
 	"go.uber.org/zap"
@@ -137,6 +138,9 @@ func (m *ownershipManager) handleLoadResultLocked(ev ownEvent) {
 			continue
 		}
 		tasks := res.grouped[loadKey{shardID: req.shardID, loadAttempt: req.loadAttempt}]
+		if !st.activatedAt.IsZero() {
+			metrics.ShardRecoveryDuration.Observe(time.Since(st.activatedAt).Seconds())
+		}
 		m.startReplayLocked(st, tasks)
 	}
 }

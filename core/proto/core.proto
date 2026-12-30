@@ -6,6 +6,10 @@ package crocodile.task;
 service Task {
   // run task return stream bytes
   rpc RunTask(TaskReq) returns (stream TaskResp);
+  // QueryNodeExecution 查询 Worker 共享执行台账中的权威节点执行状态
+  rpc QueryNodeExecution(NodeQueryReq) returns (NodeQueryResp);
+  // CancelExecution 取消已派发/运行中的节点执行
+  rpc CancelExecution(CancelNodeReq) returns (CancelNodeResp);
 }
 
 // task req
@@ -13,14 +17,64 @@ message TaskReq {
   string task_id = 1;
   int32 task_type = 2;
   bytes task_data = 3;
+  // 第五阶段共享执行身份（设计 13.5）
+  string root_execution_id = 4;
+  string node_execution_id = 5;
+  string node_path = 6;
+  string snapshot_id = 7;
+  int32 shard_id = 8;
+  uint64 fencing_token = 9;
+  uint32 dispatch_attempt = 10;
+  string trigger_type = 11;
+  int64 plan_time_ms = 12;
 }
 
 // task reso stream
-message TaskResp { bytes resp = 3; }
+// 注意：resp 保持字段编号 3（与现有实现/旧 TaskRespOld.resp_data=3 线格式兼容），
+// 设计 13.5 写 resp=1 与当前实现冲突；node_execution_id 设计写 3，与既有 resp 冲突，
+// 因此改为字段编号 10。详见交付报告“协议变化/设计冲突”。
+message TaskResp {
+  bytes resp = 3;
+  string root_execution_id = 2;
+  string node_execution_id = 10;
+  string phase = 4;
+  string status = 5;
+  int32 exit_code = 6;
+  string worker_run_id = 7;
+  uint32 dispatch_attempt = 8;
+  string message = 9;
+}
 message TaskRespOld {
   int32 code = 1;
   bytes err_msg = 2;
   bytes resp_data = 3;
+}
+
+message NodeQueryReq {
+  string node_execution_id = 1;
+  string root_execution_id = 2;
+  uint64 fencing_token = 3;
+}
+
+message NodeQueryResp {
+  string node_execution_id = 1;
+  string status = 2;
+  int32 exit_code = 3;
+  string result_summary = 4;
+  string worker_run_id = 5;
+  string message = 6;
+}
+
+message CancelNodeReq {
+  string node_execution_id = 1;
+  string root_execution_id = 2;
+  uint64 fencing_token = 3;
+  string reason = 4;
+}
+
+message CancelNodeResp {
+  string status = 1;
+  string message = 2;
 }
 
 // worker send Heartbeat to master server

@@ -1,98 +1,102 @@
 package utils
 
-// snake id 雪花算法
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
-	"sync"
 	"time"
 
-	"github.com/labulaka521/crocodile/common/log"
-	"github.com/pkg/errors"
-	"go.uber.org/zap"
+	"github.com/labulaka521/crocodile/common/db"
 )
 
 const (
-	numberBits  uint8 = 12                      // 每个集群的节点生成的ID数最大位数
-	workerBits  uint8 = 10                      // 工作机器的ID位数
-	numberMax   int64 = -1 ^ (-1 << numberBits) // ID序号的最大值  4096
-	workerIDMax int64 = -1 ^ (-1 << workerBits) // 工作机器的ID最大值 1024
-	timeShift   uint8 = workerBits + numberBits // 时间戳向左偏移量
-	workerShift uint8 = numberBits              // 节点ID向左偏移数
-	sub         int64 = 1525705533000           // 减去现在的时间戳
-
-	defaultWorkerID = 1 // 默认worker
+	// idSequenceTable is created by the phase 5 migration 002_id_sequence.sql.
+	idSequenceTable = "crocodile_id_sequence"
+	idSequenceName  = "global"
 )
 
 var (
-	_worker *Worker
-	_once   sync.Once
+	// ErrIDSequenceUnavailable indicates the MySQL ID sequence could not be
+	// reached or is not initialized. Callers must fail closed and must not fall
+	// back to any local/clock-based generator.
+	ErrIDSequenceUnavailable = errors.New("utils: id sequence unavailable")
+
+	// ErrIDSequenceExhausted indicates the sequence reached the positive int64
+	// upper bound and can no longer allocate valid decimal IDs.
+	ErrIDSequenceExhausted = errors.New("utils: id sequence exhausted")
 )
 
-// Worker Snake Id worker
-// worker结构体,每台节点都有一个workerID,用于生成唯一的ID
-// 这个只是为了雪花算法而存在的，不是必须的，
-type Worker struct {
-	mu        sync.RWMutex
-	timestamp int64 // 上一次生成ID的时间戳
-	workerID  int64 // 节点ID
-	number    int64 // 已经生成的ID数
-}
+const idSequenceMaxID uint64 = math.MaxInt64
 
-// 检验workerID是否有效，有效则返回worker结构体，无效则返回错误
-func newWorker(workerID int64) (*Worker, error) {
-	if workerID < 0 || workerID > workerIDMax {
-		return nil, errors.New(fmt.Sprintf("unvalid workid 0~%d", workerIDMax))
+// GetID allocates a globally unique positive int64 decimal ID from the MySQL
+// primary sequence and returns its canonical ASCII decimal representation.
+//
+// The MySQL sequence row is the single authority: concurrent API/Master
+// processes, restarts and clock rollbacks cannot produce the same ID. Any
+// database failure is returned as an error (fail-closed); there is no local
+// fallback generator.
+func GetID(ctx context.Context) (string, error) {
+	conn, err := db.GetConn(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%w: acquire connection: %v", ErrIDSequenceUnavailable, err)
 	}
-	return &Worker{
-		timestamp: 0,
-		workerID:  workerID,
-		number:    0,
-	}, nil
+	defer conn.Close()
+	return nextIDOnConnTable(ctx, conn, idSequenceTable, idSequenceName)
 }
 
-// generate id 生成雪花算法的ID，每个节点都有一个workerID，用于生成唯一的ID
-// 作用：根据当前时间戳和workerID，生成唯一的ID，返回ID的字符串表示
-func (w *Worker) generateID() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	now := time.Now().UnixNano() / 1e6
-	if w.timestamp == now {
-		w.number++
-		// 判断是否已经超出最大的限制的ID
-		if w.number > numberMax {
-			// 等待下一毫秒
-			for now <= w.timestamp {
-				now = time.Now().UnixNano() / 1e6
-			}
-		}
-	} else {
-		// 新的一毫秒将number 修改为0 timestamp修改为now
-		w.number = 0
-		w.timestamp = now
+// nextIDOnConnTable atomically allocates the next ID on a single MySQL
+// connection.
+//
+// The UPDATE holds an exclusive row lock on the sequence row and uses the
+// canonical LAST_INSERT_ID(next_id) trick so the allocated value is the
+// session-local old next_id, while next_id is incremented in the same
+// statement. An ID consumed by a committed UPDATE but never returned (for
+// example the process crashes before SELECT LAST_INSERT_ID()) is simply
+// skipped, never reused. A failed/rolled back UPDATE consumes nothing.
+func nextIDOnConnTable(ctx context.Context, conn *sql.Conn, table, name string) (string, error) {
+	updateSQL := fmt.Sprintf(
+		"UPDATE `%s` SET next_id = LAST_INSERT_ID(next_id) + 1, updated_at = ? WHERE name = ? AND next_id <= ?",
+		table,
+	)
+	res, err := conn.ExecContext(ctx, updateSQL, time.Now().Unix(), name, idSequenceMaxID)
+	if err != nil {
+		return "", fmt.Errorf("%w: update sequence: %v", ErrIDSequenceUnavailable, err)
 	}
-	id := (now-sub)<<timeShift | w.workerID<<workerShift | w.number
-	return strconv.FormatInt(id, 10)
-}
-
-// GetID generate id
-// 作用：根据默认workerID生成雪花算法的ID，返回ID的字符串表示
-func GetID() string {
-	_once.Do(func() {
-		w, err := newWorker(defaultWorkerID)
-		if err != nil {
-			log.Fatal("NewWorker failed", zap.Error(err))
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("%w: sequence rows affected: %v", ErrIDSequenceUnavailable, err)
+	}
+	if affected != 1 {
+		var nextID uint64
+		err = conn.QueryRowContext(ctx,
+			fmt.Sprintf("SELECT next_id FROM `%s` WHERE name = ?", table), name).Scan(&nextID)
+		switch {
+		case err == sql.ErrNoRows:
+			return "", fmt.Errorf("%w: sequence row %q is missing; run phase 5 migration", ErrIDSequenceUnavailable, name)
+		case err != nil:
+			return "", fmt.Errorf("%w: read sequence state: %v", ErrIDSequenceUnavailable, err)
+		case nextID > idSequenceMaxID:
+			return "", ErrIDSequenceExhausted
+		default:
+			return "", fmt.Errorf("%w: unexpected sequence update count %d (next_id=%d)", ErrIDSequenceUnavailable, affected, nextID)
 		}
-		_worker = w
-	})
+	}
 
-	return _worker.generateID()
+	var id int64
+	if err := conn.QueryRowContext(ctx, "SELECT LAST_INSERT_ID()").Scan(&id); err != nil {
+		return "", fmt.Errorf("%w: read allocated id: %v", ErrIDSequenceUnavailable, err)
+	}
+	if id <= 0 || uint64(id) > idSequenceMaxID {
+		return "", fmt.Errorf("%w: allocated id %d is out of range", ErrIDSequenceUnavailable, id)
+	}
+	return strconv.FormatInt(id, 10), nil
 }
 
 // CheckID check id valid
 // 作用：检查ID是否有效，有效则返回 nil，无效则返回错误
 func CheckID(id string) error {
-	//id := "218793165740580864"
 	return nil
 }
