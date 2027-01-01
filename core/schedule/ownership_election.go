@@ -285,6 +285,7 @@ func (m *ownershipManager) handleSessionLostLocked(ev ownEvent) {
 	}
 }
 
+// isClosing 检查会话是否已关闭
 func (m *ownershipManager) isClosing() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

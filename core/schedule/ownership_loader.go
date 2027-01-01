@@ -48,13 +48,16 @@ func (m *ownershipManager) loaderLoop() {
 	for {
 		// 先做一次非阻塞检查，关闭时立即退出。
 		select {
+		//如果加载上下文已取消，直接返回
 		case <-m.loaderCtx.Done():
 			return
 		default:
 		}
+		// 等待下一个加载请求或上下文取消。
 		select {
 		case <-m.loaderCtx.Done():
 			return
+		// 从 loadReqCh 取下一个加载请求
 		case req := <-m.loadReqCh:
 			batch := []loadRequest{req}
 			// 尽量把已排队的请求合并成一批（上限 64），
@@ -68,6 +71,7 @@ func (m *ownershipManager) loaderLoop() {
 					break drain
 				}
 			}
+			//执行加载请求，合并所有 shard 的任务定义
 			res := m.runLoadBatch(batch)
 			if m.isClosing() {
 				// 会话已关闭：结果作废，不再投递事件。
@@ -88,6 +92,7 @@ func (m *ownershipManager) runLoadBatch(batch []loadRequest) *loadResult {
 	// 数据库查询受 loadTimeout 限制：超时即视为整批失败，由事件循环安排重试。
 	ctx, cancel := context.WithTimeout(m.loaderCtx, m.cfg.loadTimeout)
 	defer cancel()
+	// 定义查询结果结构体，包含任务列表和错误信息。
 	type qres struct {
 		tasks []define.GetTask
 		err   error
@@ -110,6 +115,7 @@ func (m *ownershipManager) runLoadBatch(batch []loadRequest) *loadResult {
 		}
 		// 按 (shardID, loadAttempt) 分组：同一批里同一 shard 可能因重试存在多个 attempt 请求。
 		grouped := make(map[loadKey][]define.GetTask)
+		//外循环：遍历每个请求，查询这个请求对应的任务
 		for _, req := range batch {
 			if req.sharder == nil {
 				// 没有分片器快照的请求直接跳过（防御性处理，正常流程不会出现）。
@@ -123,6 +129,7 @@ func (m *ownershipManager) runLoadBatch(batch []loadRequest) *loadResult {
 				}
 			}
 		}
+		// 返回加载结果，包含原始请求、分组后任务列表、会话代次。
 		return &loadResult{requests: batch, grouped: grouped, sessionGen: gen}
 	}
 }
@@ -300,6 +307,7 @@ func (m *ownershipManager) submitQueryLocked(req queryRequest) {
 // queryLoop 是查询协程：串行执行 queryTask / queryReplay 两类 MySQL 查询，
 // 结果以 evQueryResult 事件回到事件循环，所有状态变更仍只发生在事件循环内。
 func (m *ownershipManager) queryLoop() {
+	// 查询协程结束时，关闭查询完成通道
 	defer close(m.queryDone)
 	for {
 		// 先做一次非阻塞检查，关闭时立即退出。
@@ -329,6 +337,7 @@ func (m *ownershipManager) queryLoop() {
 //	             再逐个回查 MySQL 做最终校验，得出接管后应有的任务集合，
 //	             并分离出需要补做的 Run/Kill 操作。
 func (m *ownershipManager) runQuery(req queryRequest) *queryResult {
+	//先建立查询结果结构体，将原始请求封装到结果中
 	res := &queryResult{req: req}
 	ctx, cancel := context.WithTimeout(m.queryCtx, m.cfg.queryTimeout)
 	defer cancel()
@@ -339,10 +348,10 @@ func (m *ownershipManager) runQuery(req queryRequest) *queryResult {
 			// model.GetTaskByID 在任务不存在时返回 define.ErrNotExist{Value:id}；
 			// 仅将该错误视为 notFound，数据库/上下文等其他错误必须向上返回以触发重试。
 			var notExist define.ErrNotExist
-			if errors.As(err, &notExist) {
+			if errors.As(err, &notExist) { //任务不存在=正常业务语义
 				return nil, true, nil
 			}
-			return nil, false, err
+			return nil, false, err //数据库/超时等错误=必须上抛
 		}
 		return t, false, nil
 	}
@@ -352,33 +361,37 @@ func (m *ownershipManager) runQuery(req queryRequest) *queryResult {
 		t, nf, err := get(req.taskID)
 		res.task, res.notFound, res.err = t, nf, err
 	case queryReplay:
-		// final 以快照为基线；ids 收集所有需要回查最新状态的 ID（快照 + 事件涉及）。
 		final := make(map[string]define.GetTask, len(req.snapshotTasks))
 		ids := make(map[string]struct{}, len(req.snapshotTasks)+len(req.events))
 		for id, t := range req.snapshotTasks {
-			final[id] = t
-			ids[id] = struct{}{}
+			final[id] = t        //以快照为基线
+			ids[id] = struct{}{} //收集所有需要回查最新状态的 ID（快照 + 事件涉及）
 		}
 		// 叠加 Loading 期间缓冲的事件；Run/Kill 不改变任务集合，单独收集待接管后补做。
-		var ops []EventData
+		var ops []EventData //需要补做的 Run/Kill 操作
 		for _, ev := range req.events {
 			switch ev.TE {
 			case AddEvent, ChangeEvent:
+				//先登记任务 ID，后续回查时会更新最新状态
 				ids[ev.TaskID] = struct{}{}
+				//根据事件类型，更新或删除任务状态，t:任务最新状态，nf:任务不存在
 				t, nf, err := get(ev.TaskID)
 				if err != nil {
 					res.err = err
 					return res
 				}
 				if nf {
+					//任务不存在=正常业务语义，直接删除快照中的任务
 					delete(final, ev.TaskID)
 				} else if t != nil {
+					//任务存在=正常业务语义，更新快照中的任务状态
 					final[ev.TaskID] = *t
 				}
 			case DeleteEvent:
 				ids[ev.TaskID] = struct{}{}
 				delete(final, ev.TaskID)
 			case RunEvent, KillEvent:
+				//Run/Kill 事件：直接收集到操作列表
 				ops = append(ops, ev)
 			}
 		}

@@ -158,25 +158,26 @@ type queryResult struct {
 	runOps     []EventData
 }
 
+// ownEvent 是 ownership 管理器的事件类型，包含所有可能的事件类型。
 type ownEvent struct {
-	kind            ownEventKind
-	sessionGen      uint64
-	shardID         int
-	campaignAttempt uint64
-	loadAttempt     uint64
-	epoch           uint64
-	election        cluster.ShardElection
-	err             error
-	snap            cluster.MemberSnapshot
-	reset           bool
-	coord           cluster.Coordinator
-	req             queryRequest
-	res             *queryResult
-	batch           *loadResult
-	data            EventData
-	fire            wheel.FireEvent
-	retryToken      uint64
-	fenceToken      uint64
+	kind            ownEventKind           //事件类型
+	sessionGen      uint64                 //会话代次
+	shardID         int                    //分片ID
+	campaignAttempt uint64                 //竞选尝试次数
+	loadAttempt     uint64                 //加载尝试次数
+	epoch           uint64                 //epoch版本
+	election        cluster.ShardElection  //分片选举器
+	err             error                  //错误信息
+	snap            cluster.MemberSnapshot //成员快照
+	reset           bool                   //是否重置
+	coord           cluster.Coordinator    //协调器
+	req             queryRequest           //查询请求
+	res             *queryResult           //查询结果
+	batch           *loadResult            //加载结果批次
+	data            EventData              //事件数据
+	fire            wheel.FireEvent        //事件触发器
+	retryToken      uint64                 //重试令牌
+	fenceToken      uint64                 //fence令牌
 	inspectCh       chan ownInspect
 }
 
@@ -195,47 +196,47 @@ type ownConfig struct {
 }
 
 type ownershipManager struct {
-	s   *cacheSchedule2
-	cfg ownConfig
+	s   *cacheSchedule2 //任务调度器
+	cfg ownConfig       //ownership配置参数
 
-	events    chan ownEvent
-	stopCh    chan struct{}
-	done      chan struct{}
-	loopDone  chan struct{}
-	closeOnce sync.Once
+	events    chan ownEvent //事件通道
+	stopCh    chan struct{} //停止通道
+	done      chan struct{} //完成通道
+	loopDone  chan struct{} //循环完成通道
+	closeOnce sync.Once     //关闭通道
 
-	loadReqCh    chan loadRequest
-	queryReqCh   chan queryRequest
-	loaderCtx    context.Context
-	loaderCancel context.CancelFunc
-	loaderDone   chan struct{}
-	queryCtx     context.Context
-	queryCancel  context.CancelFunc
-	queryDone    chan struct{}
+	loadReqCh    chan loadRequest   //加载请求通道
+	queryReqCh   chan queryRequest  //查询请求通道
+	loaderCtx    context.Context    //加载上下文
+	loaderCancel context.CancelFunc //加载取消文
+	loaderDone   chan struct{}      //加载完成通道
+	queryCtx     context.Context    //查询上下文
+	queryCancel  context.CancelFunc //查询取消文
+	queryDone    chan struct{}      //查询完成通道
 
-	mu          sync.RWMutex
-	ownedMap    map[int]bool
-	epochMap    map[int]uint64
-	pausedFlag  bool
-	closingFlag bool
-	sharderRef  *shard.Sharder
+	mu          sync.RWMutex   //读写锁，用于保护共享状态
+	ownedMap    map[int]bool   //已拥有分片映射
+	epochMap    map[int]uint64 //分片epoch映射
+	pausedFlag  bool           //暂停标志
+	closingFlag bool           //关闭标志
+	sharderRef  *shard.Sharder //分片器引用
 
 	// loop 独占状态
-	started        bool
-	closing        bool
-	paused         bool
-	reconnecting   bool
-	coord          cluster.Coordinator
-	sessionGen     uint64
-	sharder        *shard.Sharder
-	shards         map[int]*shardLocalState
-	activeCampaign int
-	activeMonitor  int
-	activeResign   int
-	activeFence    int
-	watchCancel    context.CancelFunc
-	initCoord      cluster.Coordinator
-	initSnap       cluster.MemberSnapshot
+	started        bool                     //是否已启动
+	closing        bool                     //是否正在关闭
+	paused         bool                     //是否已暂停
+	reconnecting   bool                     //是否正在重新连接
+	coord          cluster.Coordinator      //协调器
+	sessionGen     uint64                   //会话生成器
+	sharder        *shard.Sharder           //分片器引用
+	shards         map[int]*shardLocalState //分片本地状态映射
+	activeCampaign int                      //当前活动的竞选尝试次数
+	activeMonitor  int                      //当前活动的监控尝试次数
+	activeResign   int                      //当前活动的 resign 尝试次数
+	activeFence    int                      //当前活动的 fence 尝试次数
+	watchCancel    context.CancelFunc       //监控取消文
+	initCoord      cluster.Coordinator      //初始化协调器
+	initSnap       cluster.MemberSnapshot   //初始化成员快照
 }
 
 func newOwnershipManager(s *cacheSchedule2, cfg ownConfig, coord cluster.Coordinator, snap cluster.MemberSnapshot) *ownershipManager {
@@ -282,8 +283,8 @@ func newOwnershipManager(s *cacheSchedule2, cfg ownConfig, coord cluster.Coordin
 func (m *ownershipManager) Start() {
 	m.loaderCtx, m.loaderCancel = context.WithCancel(context.Background())
 	m.queryCtx, m.queryCancel = context.WithCancel(context.Background())
-	m.loaderDone = make(chan struct{})
-	m.queryDone = make(chan struct{})
+	m.loaderDone = make(chan struct{}) //创建一个加载完整通道，当所有分片加载完成后，发送一个空结构体到该通道
+	m.queryDone = make(chan struct{})  //创建一个查询完成通道，当所有查询完成后，发送一个空结构体到该通道
 	//开启协程，用于处理加载请求和查询请求
 	go m.loaderLoop()
 	//开启协程，用于处理查询请求
@@ -292,6 +293,7 @@ func (m *ownershipManager) Start() {
 	go m.loop()
 }
 
+// post 发送事件到事件通道
 func (m *ownershipManager) post(ev ownEvent) {
 	select {
 	case m.events <- ev:
@@ -318,16 +320,21 @@ func (m *ownershipManager) pendingLimit() int {
 	return m.cfg.pendingLimit
 }
 
+// loop协程，用于处理事件循环，包括初始化、成员更新、竞选、监控、重新连接、加载、查询、发布、事件处理
 func (m *ownershipManager) loop() {
+	//defer 关闭循环完成通道和完成通道
 	defer close(m.loopDone)
 	defer close(m.done)
+	//循环事件处理通道
 	for _, ev := range []ownEvent{{kind: evStart}} {
+		//调用handleEvent处理初始化事件，初始化协调器和会话生成器
 		m.handleEvent(ev)
 	}
 	for {
 		select {
 		case ev := <-m.events:
 			m.handleEvent(ev)
+			//检查是否完成关闭操作（所有分片加载完成、所有查询完成、所有竞选完成、所有监控完成、所有重新连接完成、所有加载完成、所有查询完成、所有发布完成）
 			if m.checkClosingDoneLocked() {
 				return
 			}
@@ -337,17 +344,24 @@ func (m *ownershipManager) loop() {
 	}
 }
 
+// handleEvent处理事件，包括初始化、成员更新、竞选、监控、重新连接、加载、查询、发布、事件处理
 func (m *ownershipManager) handleEvent(ev ownEvent) {
 	switch ev.kind {
 	case evStart:
+		//如果初始化协调器为空，直接返回
 		if m.initCoord == nil {
 			return
 		}
 		m.coord = m.initCoord
+		//第一代会话
 		m.sessionGen = 1
+		//表示当前所有权管理器已启动，开始监听事件
 		m.started = true
+		//监控成员变化
 		m.startWatchLocked(m.coord, m.initSnap, m.sessionGen)
+		//监听租约丢失
 		m.startSessionWatchLocked(m.coord, m.sessionGen)
+		//按照初始快照算分片归属、触发竞选
 		m.applyMembersLocked(m.initSnap)
 	case evShutdown:
 		m.beginClosingLocked()

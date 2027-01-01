@@ -86,6 +86,10 @@ func (m *ownershipManager) startFenceActivationLocked(st *shardLocalState, el cl
 	}()
 }
 
+// handleFenceResultLocked 处理 fence activation 结果事件，根据结果更新 shard 状态。
+// 如果 fence activation 成功，将 shard 状态设置为 Loading/Owned。
+// 如果失败，根据错误类型记录指标并尝试重新启动 fence activation。
+// 如果 fence activation 已完成，直接返回。
 func (m *ownershipManager) handleFenceResultLocked(ev ownEvent) {
 	if m.activeFence > 0 {
 		m.activeFence--

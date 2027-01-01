@@ -1236,7 +1236,7 @@ func Init2() error {
 			log.Error("start etcd mode failed", zap.Error(err))
 			return err
 		}
-		//Add
+		//
 		Cron2.wg.Add(1)
 		//启动Fire消费协程，用于消费任务触发事件
 		go Cron2.consumeFire()
